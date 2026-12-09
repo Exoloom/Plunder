@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -22,6 +23,26 @@ func TestParseSize(t *testing.T) {
 	for _, bad := range []string{"", "GB", "-1GB", "lots"} {
 		if _, err := ParseSize(bad); err == nil {
 			t.Errorf("ParseSize(%q) should fail", bad)
+		}
+	}
+}
+
+func TestSplitURLs(t *testing.T) {
+	torrentio := "https://torrentio.strem.fun/qualityfilter=threed,480p,720p,cam|limit=2|minseeders=1|sizefilter=18GB/manifest.json"
+	other := "https://b.example/manifest.json"
+	cases := map[string][]string{
+		torrentio:                     {torrentio},
+		torrentio + "," + other:       {torrentio, other},
+		torrentio + ", " + other:      {torrentio, other},
+		other + ",\n" + torrentio:     {other, torrentio},
+		" " + other + " " + torrentio: {other, torrentio},
+		other + ",":                   {other},
+		"stremio://b.example/manifest.json," + torrentio: {other, torrentio},
+		"": nil,
+	}
+	for in, want := range cases {
+		if got := splitURLs(in); !slices.Equal(got, want) {
+			t.Errorf("splitURLs(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

@@ -54,7 +54,7 @@ func Load() (*Config, error) {
 	c := &Config{
 		BaseURL:           strings.TrimRight(strings.TrimSpace(os.Getenv("BASE_URL")), "/"),
 		Token:             strings.TrimSpace(os.Getenv("TOKEN")),
-		Upstreams:         splitList(os.Getenv("UPSTREAM_ADDONS")),
+		Upstreams:         splitURLs(os.Getenv("UPSTREAM_ADDONS")),
 		ListenAddr:        env("LISTEN_ADDR", ":8080"),
 		DataDir:           env("DATA_DIR", "/data"),
 		GluetunControlURL: strings.TrimRight(strings.TrimSpace(os.Getenv("GLUETUN_CONTROL_URL")), "/"),
@@ -117,14 +117,35 @@ func env(key, def string) string {
 	return def
 }
 
-func splitList(s string) []string {
+// splitURLs splits a list of URLs separated by commas, spaces or newlines. A comma only separates
+// two URLs when another URL follows it, because addon URLs often carry commas in their settings
+// (Torrentio's qualityfilter=480p,720p, for example). stremio:// install links become https://.
+func splitURLs(s string) []string {
 	var out []string
-	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == '\n' || r == ' ' }) {
-		if part = strings.TrimSpace(part); part != "" {
+	add := func(part string) {
+		if part = strings.Trim(part, ","); part != "" {
+			if strings.HasPrefix(strings.ToLower(part), "stremio://") {
+				part = "https://" + part[len("stremio://"):]
+			}
 			out = append(out, part)
 		}
 	}
+	for _, field := range strings.Fields(s) {
+		start := 0
+		for i := 0; i < len(field); i++ {
+			if field[i] == ',' && startsWithURL(field[i+1:]) {
+				add(field[start:i])
+				start = i + 1
+			}
+		}
+		add(field[start:])
+	}
 	return out
+}
+
+func startsWithURL(s string) bool {
+	s = strings.ToLower(s)
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "stremio://")
 }
 
 func parseField[T any](errs *[]error, key, def string, parse func(string) (T, error)) T {
