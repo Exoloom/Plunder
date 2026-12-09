@@ -341,7 +341,15 @@ func (e *Engine) resolveCanonicalLocked(en *entry) (*entry, error) {
 		addCollider(e.byHash[h])
 	}
 
-	if len(colliding) == 1 {
+	allRouted := true
+	for _, h := range hashes {
+		if cur, ok := e.cl.Torrent(h); !ok || cur != en.t {
+			allRouted = false
+			break
+		}
+	}
+
+	if len(colliding) == 1 && allRouted {
 		en.hasCanon = true
 		en.canon = canon
 		e.byCanon[canon] = en
@@ -351,8 +359,9 @@ func (e *Engine) resolveCanonicalLocked(en *entry) (*entry, error) {
 		return en, nil
 	}
 
-	// Merge colliding cold entries into one fresh canonical *torrent.Torrent so dropping the
-	// duplicate cannot remove the winner's short hashes from anacrolix's torrentsByShortHash.
+	// Merge colliding cold entries (or replace an entry whose client route was erased by a prior
+	// idle duplicate's Drop) into one fresh canonical *torrent.Torrent so anacrolix's
+	// torrentsByShortHash resolves every short hash to the winner.
 	var mergedTrackers [][]string
 	var totalReaders int
 	var latestUsed time.Time
@@ -378,10 +387,10 @@ func (e *Engine) resolveCanonicalLocked(en *entry) (*entry, error) {
 		AddTorrentOpts: torrent.AddTorrentOpts{
 			InfoHash:         canon,
 			InfoBytes:        mi.InfoBytes,
-			PieceLayers:      mi.PieceLayers,
 			DeferStorageOpen: true,
 		},
-		Trackers: mergedTrackers,
+		PieceLayers: mi.PieceLayers,
+		Trackers:    mergedTrackers,
 	})
 	if err != nil {
 		mergeErr := fmt.Errorf("merging hybrid torrent: %w", err)

@@ -291,26 +291,37 @@ func makeMultiFileInfo(t *testing.T, pieceLen int64, sizes ...int64) ([]byte, me
 	return infoBytes, metainfo.HashBytes(infoBytes)
 }
 
-// makeHybridInfo builds a minimal valid BitTorrent v1+v2 hybrid info dict and returns its
-// bencoded bytes, v1 infohash, and truncated v2 infohash (first 20 bytes of SHA-256).
-func makeHybridInfo(t *testing.T) (infoBytes []byte, v1Hash, v2ShortHash metainfo.Hash) {
+// makeHybridInfo builds a minimal valid multi-piece BitTorrent v1+v2 hybrid info dict (2 pieces
+// so it carries a non-empty v2 piece layer) and returns its bencoded bytes, piece layers, v1
+// infohash, and truncated v2 infohash (first 20 bytes of SHA-256).
+func makeHybridInfo(t *testing.T) (infoBytes []byte, pieceLayers map[string]string, v1Hash, v2ShortHash metainfo.Hash) {
 	t.Helper()
 	const pieceLen = 16 << 10
-	data := make([]byte, pieceLen)
-	v2Root := sha256.Sum256(data)
-	v1Piece := metainfo.HashBytes(data)
+	p0 := make([]byte, pieceLen)
+	p1 := make([]byte, pieceLen)
+	p1[0] = 1
+	h0v2 := sha256.Sum256(p0)
+	h1v2 := sha256.Sum256(p1)
+	var pair [64]byte
+	copy(pair[:32], h0v2[:])
+	copy(pair[32:], h1v2[:])
+	v2Root := sha256.Sum256(pair[:])
+
+	h0v1 := metainfo.HashBytes(p0)
+	h1v1 := metainfo.HashBytes(p1)
+	v1Pieces := append(append([]byte(nil), h0v1[:]...), h1v1[:]...)
 
 	info := metainfo.Info{
 		Name:        "hybrid.mp4",
 		PieceLength: pieceLen,
-		Length:      pieceLen,
-		Pieces:      v1Piece[:],
+		Length:      2 * pieceLen,
+		Pieces:      v1Pieces,
 		MetaVersion: 2,
 		FileTree: metainfo.FileTree{
 			Dir: map[string]metainfo.FileTree{
 				"hybrid.mp4": {
 					File: metainfo.FileTreeFile{
-						Length:     pieceLen,
+						Length:     2 * pieceLen,
 						PiecesRoot: string(v2Root[:]),
 					},
 				},
@@ -322,13 +333,16 @@ func makeHybridInfo(t *testing.T) (infoBytes []byte, v1Hash, v2ShortHash metainf
 	if err != nil {
 		t.Fatal(err)
 	}
+	pieceLayers = map[string]string{
+		string(v2Root[:]): string(pair[:]),
+	}
 	v1Hash = metainfo.HashBytes(infoBytes)
 	v2Full := sha256.Sum256(infoBytes)
 	copy(v2ShortHash[:], v2Full[:20])
 	if v1Hash == v2ShortHash {
 		t.Fatal("v1 and truncated v2 hashes unexpectedly equal")
 	}
-	return infoBytes, v1Hash, v2ShortHash
+	return infoBytes, pieceLayers, v1Hash, v2ShortHash
 }
 
 func TestEngineMultiFilePrefetchCapAndActiveReaderExpiry(t *testing.T) {
@@ -418,7 +432,7 @@ func TestEngineMultiFilePrefetchCapAndActiveReaderExpiry(t *testing.T) {
 
 func TestEngineColdHybridDuplicateMergesBeforeStorage(t *testing.T) {
 	e, st := newOfflineEngine(t)
-	infoBytes, v1Hash, v2ShortHash := makeHybridInfo(t)
+	infoBytes, pieceLayers, v1Hash, v2ShortHash := makeHybridInfo(t)
 	trV1 := "udp://tracker-v1.example:1337/announce"
 	trV2 := "udp://tracker-v2.example:1337/announce"
 
@@ -469,8 +483,11 @@ func TestEngineColdHybridDuplicateMergesBeforeStorage(t *testing.T) {
 	if torV1 == torV2 {
 		t.Fatal("expected two distinct cold *torrent.Torrent instances before metadata")
 	}
-	if err := torV2.SetInfoBytes(infoBytes); err != nil {
-		t.Fatalf("SetInfoBytes on v2 torrent: %v", err)
+	if err := torV2.MergeSpec(&torrent.TorrentSpec{
+		AddTorrentOpts: torrent.AddTorrentOpts{InfoBytes: infoBytes},
+		PieceLayers:    pieceLayers,
+	}); err != nil {
+		t.Fatalf("MergeSpec on v2 torrent: %v", err)
 	}
 	r2 := <-ch2
 	if r2.err != nil {
@@ -484,6 +501,16 @@ func TestEngineColdHybridDuplicateMergesBeforeStorage(t *testing.T) {
 	// Both callers must receive the single winning *torrent.Torrent, with 1 live entry and 2 readers.
 	if r1.tor != r2.tor {
 		t.Fatalf("cold hybrid acquisitions did not merge onto one *torrent.Torrent")
+	}
+	// v2 piece layers must survive the replacement.
+	gotLayers := r1.tor.Metainfo().PieceLayers
+	if len(gotLayers) != len(pieceLayers) {
+		t.Fatalf("merged torrent PieceLayers len = %d, want %d", len(gotLayers), len(pieceLayers))
+	}
+	for k, want := range pieceLayers {
+		if gotLayers[k] != want {
+			t.Fatalf("merged torrent missing expected v2 piece layer")
+		}
 	}
 	// anacrolix's internal client registry must still resolve BOTH hashes to the winner after the
 	// cold duplicates were dropped.
@@ -543,5 +570,87 @@ func TestEngineColdHybridDuplicateMergesBeforeStorage(t *testing.T) {
 	e.mu.Unlock()
 	if remHash != 0 || remCanon != 0 {
 		t.Fatalf("expected all maps empty after eviction, byHash=%d byCanon=%d", remHash, remCanon)
+	}
+}
+
+func TestEngineEvictedColdDuplicateRestoresClientRouting(t *testing.T) {
+	e, st := newOfflineEngine(t)
+	infoBytes, pieceLayers, v1Hash, v2ShortHash := makeHybridInfo(t)
+
+	// Add cold v1 entry that becomes idle without metadata, and cold v2 entry that stays active.
+	torV1, _, err := e.cl.AddTorrentSpec(&torrent.TorrentSpec{
+		AddTorrentOpts: torrent.AddTorrentOpts{InfoHash: v1Hash, DeferStorageOpen: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	torV2, _, err := e.cl.AddTorrentSpec(&torrent.TorrentSpec{
+		AddTorrentOpts: torrent.AddTorrentOpts{InfoHash: v2ShortHash, DeferStorageOpen: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enV1 := &entry{
+		t:            torV1,
+		initialHash:  v1Hash,
+		readers:      0,
+		lastUsed:     time.Now().Add(-10 * time.Minute),
+		merged:       make(chan struct{}),
+		deferStorage: true,
+	}
+	enV2 := &entry{
+		t:            torV2,
+		initialHash:  v2ShortHash,
+		readers:      1,
+		lastUsed:     time.Now(),
+		merged:       make(chan struct{}),
+		deferStorage: true,
+	}
+	e.mu.Lock()
+	e.entries[torV1] = enV1
+	e.registerAliasLocked(enV1, v1Hash)
+	e.entries[torV2] = enV2
+	e.registerAliasLocked(enV2, v2ShortHash)
+	e.mu.Unlock()
+
+	// torV2 learns the hybrid metadata (anacrolix routes v1Hash -> torV2), then sweep evicts the
+	// idle enV1 BEFORE resolveCanonicalLocked runs; torV1.Drop() erases v1Hash from anacrolix's
+	// torrentsByShortHash.
+	if err := torV2.MergeSpec(&torrent.TorrentSpec{
+		AddTorrentOpts: torrent.AddTorrentOpts{InfoBytes: infoBytes},
+		PieceLayers:    pieceLayers,
+	}); err != nil {
+		t.Fatalf("MergeSpec on v2 torrent: %v", err)
+	}
+	e.sweep(time.Now())
+	if _, ok := e.cl.Torrent(v1Hash); ok {
+		t.Fatalf("expected torV1.Drop() to erase v1Hash client route before resolution")
+	}
+
+	// resolveCanonicalLocked must detect the missing client route, recreate one canonical torrent
+	// retaining v2 PieceLayers, and restore client routing for BOTH hashes before storage opens.
+	e.mu.Lock()
+	winner, err := e.resolveCanonicalLocked(enV2)
+	e.mu.Unlock()
+	if err != nil {
+		t.Fatalf("resolveCanonicalLocked: %v", err)
+	}
+	if err := winner.ensureStorage(e); err != nil {
+		t.Fatalf("ensureStorage: %v", err)
+	}
+	if st.opens != 1 {
+		t.Fatalf("storage opens = %d, want 1", st.opens)
+	}
+	if got, ok := e.cl.Torrent(v1Hash); !ok || got != winner.t {
+		t.Fatalf("cl.Torrent(v1Hash) = (%v, %v), want winner %v", got, ok, winner.t)
+	}
+	if got, ok := e.cl.Torrent(v2ShortHash); !ok || got != winner.t {
+		t.Fatalf("cl.Torrent(v2ShortHash) = (%v, %v), want winner %v", got, ok, winner.t)
+	}
+	gotLayers := winner.t.Metainfo().PieceLayers
+	for k, want := range pieceLayers {
+		if gotLayers[k] != want {
+			t.Fatalf("replaced torrent missing expected v2 piece layer")
+		}
 	}
 }
