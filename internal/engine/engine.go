@@ -39,18 +39,36 @@ var defaultTrackers = []string{
 // Torrents that never got metadata are dropped sooner than ones that played.
 const noInfoIdleTimeout = 2 * time.Minute
 
-// Peer dialing, raised from the library defaults (10 dials/s, 25 half-open per torrent, 100 in
-// total, 20s timeout) so playback finds good peers within a second or two. Peer lists are full of
-// stale addresses: with the defaults, dials waiting on the rate limit or on dead peers hold every
-// half-open slot while live peers further down the list wait their turn. Kept moderate so bursts
-// through gluetun and home routers stay well under their connection-tracking limits.
+// Peer dialing, tuned from the library defaults (10 dials/s, 25 half-open / 50 established per
+// torrent, 100 total half-open, 20s nominal / 3s min dial timeout, 4s handshake timeout) so
+// playback finds live seeders within a second or two. Peer lists are full of stale addresses:
+// anacrolix/torrent only shortens NominalDialTimeout once pending peers outnumber half-open
+// slots, so a high nominal timeout locks the first tracker wave for its full duration even after
+// hundreds more peers arrive milliseconds later; MinDialTimeout floors the timeout even when the
+// queue is deep; and maxHalfOpen is bounded by (EstablishedConnsPerTorrent - active) + 5. Dial
+// rate and half-open limits stay moderate so bursts through gluetun and home routers remain well
+// under their connection-tracking limits.
 const (
-	dialsPerSecond          = 50
-	halfOpenConnsPerTorrent = 60
-	totalHalfOpenConns      = 200
-	// Dial timeout when few peers are queued; the library shortens it as the queue grows, down to
-	// its 3s minimum. Live peers answer well within this, even through a VPN.
-	nominalDialTimeout = 8 * time.Second
+	dialsPerSecond             = 50
+	halfOpenConnsPerTorrent    = 60
+	establishedConnsPerTorrent = 80
+	totalHalfOpenConns         = 200
+	nominalDialTimeout         = 3 * time.Second
+	minDialTimeout             = 1500 * time.Millisecond
+	handshakesTimeout          = 2500 * time.Millisecond
+)
+
+// Video players (mpv, ffmpeg, AVPlayer) probe the tail of MP4/MKV/AVI/WMV files for their index
+// (moov atom, Cues, idx1) right after reading the header. Prefetching this many trailing bytes
+// lets the tail download in parallel with the initial header read, bounded so large pieces cannot
+// saturate anacrolix/torrent's 64 MiB MaxUnverifiedBytes budget and starve readahead.
+const (
+	videoTailPrefetchBytes = 1 << 20
+	maxTailPrefetchBytes   = 16 << 20
+	maxPrefetchBytes       = 32 << 20
+	// Idle time after the last stream closes before cancelling unfinished prefetch priorities.
+	// Long enough to span HEAD->GET and head->EOF probes without leaking background downloads.
+	prefetchIdleTimeout = 30 * time.Second
 )
 
 type Options struct {
@@ -77,9 +95,10 @@ type Engine struct {
 }
 
 type entry struct {
-	t        *torrent.Torrent
-	readers  int
-	lastUsed time.Time
+	t          *torrent.Torrent
+	readers    int
+	lastUsed   time.Time
+	prefetched bool
 }
 
 func New(opts Options) (*Engine, error) {
@@ -112,8 +131,11 @@ func New(opts Options) (*Engine, error) {
 	cfg.NoDefaultPortForwarding = true
 	cfg.DialRateLimiter = rate.NewLimiter(dialsPerSecond, dialsPerSecond)
 	cfg.HalfOpenConnsPerTorrent = halfOpenConnsPerTorrent
+	cfg.EstablishedConnsPerTorrent = establishedConnsPerTorrent
 	cfg.TotalHalfOpenConns = totalHalfOpenConns
 	cfg.NominalDialTimeout = nominalDialTimeout
+	cfg.MinDialTimeout = minDialTimeout
+	cfg.HandshakesTimeout = handshakesTimeout
 	// The library is chatty below warn level; only let that through when debugging.
 	libHandler := opts.Logger.Handler()
 	if !opts.Logger.Enabled(context.Background(), slog.LevelDebug) {
@@ -219,7 +241,85 @@ var videoExts = map[string]bool{
 	".ts": true, ".m2ts": true, ".mts": true, ".wmv": true, ".flv": true, ".mpg": true, ".mpeg": true,
 }
 
+var trailingIndexExts = map[string]bool{
+	".mp4": true, ".m4v": true, ".mov": true, ".mkv": true, ".webm": true, ".avi": true, ".wmv": true,
+}
+
 func IsVideo(name string) bool { return videoExts[strings.ToLower(path.Ext(name))] }
+
+func hasTrailingIndex(name string) bool { return trailingIndexExts[strings.ToLower(path.Ext(name))] }
+
+type pieceRange struct{ begin, end int }
+
+// prefetchPieceRanges chooses the head and tail piece ranges [begin, end) to prioritize for a
+// video file within maxPrefetchBytes (and maxTailPrefetchBytes for the tail). Head is prioritized
+// for all video files; tail is only prioritized for containers that carry a trailing index.
+func prefetchPieceRanges(name string, offset, length, pieceLen int64) (head, tail pieceRange) {
+	if !IsVideo(name) || length <= 0 || pieceLen <= 0 {
+		return pieceRange{}, pieceRange{}
+	}
+	var used int64
+	firstPiece := int(offset / pieceLen)
+	if pieceLen <= maxPrefetchBytes {
+		head = pieceRange{begin: firstPiece, end: firstPiece + 1}
+		used = pieceLen
+	}
+	if !hasTrailingIndex(name) {
+		return head, pieceRange{}
+	}
+	lastByte := offset + length - 1
+	tailStart := max(offset, lastByte-videoTailPrefetchBytes+1)
+	tailFirst := int(tailStart / pieceLen)
+	tailLast := int(lastByte / pieceLen)
+	if head.end > head.begin && tailFirst < head.end {
+		tailFirst = head.end
+	}
+	if tailFirst > tailLast {
+		return head, pieceRange{}
+	}
+	tailBytes := int64(tailLast-tailFirst+1) * pieceLen
+	if tailBytes <= maxTailPrefetchBytes && used+tailBytes <= maxPrefetchBytes {
+		tail = pieceRange{begin: tailFirst, end: tailLast + 1}
+	}
+	return head, tail
+}
+
+// PrefetchVideo prioritizes the first piece (and, for containers with a trailing index, the last
+// ~1 MiB) of a video file at PiecePriorityNext: strictly below the active reader's
+// PiecePriorityNow so piece 0 still arrives first, and strictly above PiecePriorityReadahead so
+// MP4 moov atoms and MKV Cues download in parallel with the initial header probe. Until those
+// pieces complete, this also keeps needData true across a HEAD->GET gap before any piece has
+// finished, so peer dialing does not pause. Unfinished prefetch priorities are cancelled on sweep
+// once the torrent has been idle for prefetchIdleTimeout.
+func (e *Engine) PrefetchVideo(t *torrent.Torrent, f *torrent.File) {
+	info := t.Info()
+	if info == nil {
+		return
+	}
+	head, tail := prefetchPieceRanges(f.DisplayPath(), f.Offset(), f.Length(), info.PieceLength)
+	if head.begin >= head.end && tail.begin >= tail.end {
+		return
+	}
+	raised := false
+	raiseRange := func(r pieceRange) {
+		for pi := r.begin; pi < r.end; pi++ {
+			p := t.Piece(pi)
+			if !p.State().Complete {
+				p.SetPriority(torrent.PiecePriorityNext)
+				raised = true
+			}
+		}
+	}
+	raiseRange(head)
+	raiseRange(tail)
+	if raised {
+		e.mu.Lock()
+		if en, ok := e.entries[t.InfoHash()]; ok {
+			en.prefetched = true
+		}
+		e.mu.Unlock()
+	}
+}
 
 // Run evicts idle torrents until ctx is cancelled.
 func (e *Engine) Run(ctx context.Context) {
@@ -251,6 +351,10 @@ func (e *Engine) sweep(now time.Time) {
 		total += size
 		if en.readers > 0 {
 			continue
+		}
+		if en.prefetched && en.t.Info() != nil && now.Sub(en.lastUsed) >= prefetchIdleTimeout {
+			en.t.CancelPieces(0, en.t.NumPieces())
+			en.prefetched = false
 		}
 		st := en.t.Stats()
 		reason := e.opts.evictReason(now.Sub(en.lastUsed), en.t.Info() != nil,

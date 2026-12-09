@@ -162,6 +162,8 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.engine.PrefetchVideo(t, f)
+
 	readahead := engine.ReadaheadFor(f.Length(), t.Info().PieceLength, s.cfg.Readahead)
 	reader := f.NewReader()
 	defer reader.Close()
@@ -169,7 +171,7 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	// Return data as soon as it arrives instead of waiting for whole verified pieces: lower
 	// latency on start and after seeks.
 	reader.SetResponsive()
-	readahead.Apply(reader)
+	content := readahead.Wrap(reader, t.Info().PieceLength)
 
 	name := path.Base(f.DisplayPath())
 	if ct := contentType(name); ct != "" {
@@ -178,7 +180,7 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	// Stable per file, so players can resume with If-Range.
 	w.Header().Set("ETag", `"`+ihHex+"-"+strconv.Itoa(indexOf(t.Files(), f))+`"`)
 
-	s.serveMetered(w, r, t, f.Length(), name, readahead, reader, start)
+	s.serveMetered(w, r, t, f.Length(), name, readahead, content, start)
 }
 
 // serveMetered streams the file and logs the request: an "open" line with where playback starts,
