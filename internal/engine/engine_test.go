@@ -476,17 +476,21 @@ func TestEngineColdHybridDuplicateMergesBeforeStorage(t *testing.T) {
 
 	// Deliver the hybrid info bytes to the truncated-v2 torrent. Both callers should merge onto
 	// one fresh canonical torrent without even waiting for the v1 torrent to receive metadata.
+	// Hold e.mu across MergeSpec so Acquire cannot run resolveCanonicalLocked in the gap between
+	// SetInfoBytes closing GotInfo() and MergeSpec installing PieceLayers.
 	e.mu.Lock()
 	torV2 := e.byHash[v2ShortHash].t
 	torV1 := e.byHash[v1Hash].t
-	e.mu.Unlock()
 	if torV1 == torV2 {
+		e.mu.Unlock()
 		t.Fatal("expected two distinct cold *torrent.Torrent instances before metadata")
 	}
-	if err := torV2.MergeSpec(&torrent.TorrentSpec{
+	err := torV2.MergeSpec(&torrent.TorrentSpec{
 		AddTorrentOpts: torrent.AddTorrentOpts{InfoBytes: infoBytes},
 		PieceLayers:    pieceLayers,
-	}); err != nil {
+	})
+	e.mu.Unlock()
+	if err != nil {
 		t.Fatalf("MergeSpec on v2 torrent: %v", err)
 	}
 	r2 := <-ch2
