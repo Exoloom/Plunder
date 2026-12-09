@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -62,8 +63,8 @@ const (
 // Video players (mpv, ffmpeg, AVPlayer) probe the tail of MP4/MKV/AVI/WMV files for their index
 // (moov atom, Cues, idx1) right after reading the header. Prefetching this many trailing bytes
 // lets the tail download in parallel with the initial header read. Bounded per torrent at half of
-// anacrolix/torrent's 64 MiB client-wide MaxUnverifiedBytes so large pieces or multi-file probes
-// on a torrent cannot fill that budget on their own and starve readahead.
+// anacrolix/torrent's 64 MiB MaxUnverifiedBytes request-order budget so large pieces or
+// multi-file probes on a torrent cannot saturate it and starve readahead.
 const (
 	videoTailPrefetchBytes = 1 << 20
 	maxTailPrefetchBytes   = 16 << 20
@@ -112,11 +113,25 @@ type entry struct {
 	lastUsed    time.Time
 	prefetch    prefetchTracker
 
+	// When concurrent cold acquisitions of a hybrid torrent (v1 + truncated v2) collide, all
+	// colliding cold entries are replaced by one fresh canonical entry before storage opens;
+	// merged is closed to wake waiters and mergedInto redirects them (and their release funcs).
+	merged     chan struct{}
+	mergedInto *entry
+	mergeErr   error
+
 	// Storage is opened lazily after GotInfo + canonical deduplication so two cold hybrid
 	// instances can never open the same canonical storage directory.
 	deferStorage  bool
 	openMu        sync.Mutex
 	openedStorage bool
+}
+
+func (en *entry) target() *entry {
+	for en.mergedInto != nil {
+		en = en.mergedInto
+	}
+	return en
 }
 
 func (en *entry) ensureStorage(e *Engine) error {
@@ -239,7 +254,12 @@ func (e *Engine) Acquire(ctx context.Context, ih metainfo.Hash, trackers []strin
 		if existing, exists := e.entries[t]; exists {
 			en = existing
 		} else {
-			en = &entry{t: t, initialHash: ih, deferStorage: added}
+			en = &entry{
+				t:            t,
+				initialHash:  ih,
+				merged:       make(chan struct{}),
+				deferStorage: added,
+			}
 			e.entries[t] = en
 			e.log.Info("torrent added", "infohash", ih.HexString())
 		}
@@ -247,44 +267,23 @@ func (e *Engine) Acquire(ctx context.Context, ih metainfo.Hash, trackers []strin
 	}
 	en.readers++
 	en.lastUsed = time.Now()
+	mergedC := en.merged
+	gotInfoC := en.t.GotInfo()
 	e.mu.Unlock()
 
-	owned := en
 	release = sync.OnceFunc(func() {
 		e.mu.Lock()
-		owned.readers--
-		owned.lastUsed = time.Now()
+		cur := en.target()
+		cur.readers--
+		cur.lastUsed = time.Now()
 		e.mu.Unlock()
 	})
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case <-en.t.GotInfo():
-		// Metadata has arrived, so InfoHash() is now fixed to the canonical hash (v1 for hybrid
-		// torrents). Deduplicate before opening storage in case another cold entry for the same
-		// hybrid torrent already claimed this canonical hash under a different alias.
-		canon := en.t.InfoHash()
-		e.mu.Lock()
-		winner := e.claimCanonicalLocked(en, ih, canon)
-		if winner != en {
-			en.readers--
-			en.lastUsed = time.Now()
-			winner.readers++
-			winner.lastUsed = time.Now()
-			owned = winner
-			if en.readers == 0 {
-				e.evictLocked(en, "merged duplicate hybrid torrent")
-			}
-			en = winner
-		}
-		e.mu.Unlock()
-
-		if err := en.ensureStorage(e); err != nil {
-			release()
-			return nil, nil, fmt.Errorf("opening torrent storage: %w", err)
-		}
-		return en.t, release, nil
+	case <-gotInfoC:
+	case <-mergedC:
 	case <-ctx.Done():
 		release()
 		return nil, nil, ctx.Err()
@@ -292,18 +291,157 @@ func (e *Engine) Acquire(ctx context.Context, ih metainfo.Hash, trackers []strin
 		release()
 		return nil, nil, ErrMetadataTimeout
 	}
+
+	e.mu.Lock()
+	winner, err := e.resolveCanonicalLocked(en)
+	e.mu.Unlock()
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	if err := winner.ensureStorage(e); err != nil {
+		release()
+		return nil, nil, fmt.Errorf("opening torrent storage: %w", err)
+	}
+	return winner.t, release, nil
 }
 
-func (e *Engine) claimCanonicalLocked(en *entry, reqHash, canon metainfo.Hash) *entry {
-	if existing, ok := e.byCanon[canon]; ok && existing != en {
-		e.registerAliasLocked(existing, reqHash)
-		return existing
+// resolveCanonicalLocked finalizes canonical hash registration for en once metadata has arrived
+// (or returns the already-merged target if another cold alias merged en first). If concurrent
+// cold acquisitions of a hybrid torrent created two *torrent.Torrent instances (v1 and truncated
+// v2), both are dropped before opening storage and replaced by one fresh *torrent.Torrent with
+// the metadata and merged trackers so anacrolix's internal hash registry stays intact for both
+// hashes.
+func (e *Engine) resolveCanonicalLocked(en *entry) (*entry, error) {
+	if en.mergeErr != nil {
+		return nil, en.mergeErr
 	}
-	en.hasCanon = true
-	en.canon = canon
-	e.byCanon[canon] = en
-	e.registerAliasLocked(en, canon)
-	return en
+	if en.mergedInto != nil {
+		return en.target(), nil
+	}
+	if en.hasCanon {
+		return en, nil
+	}
+
+	canon := en.t.InfoHash()
+	mi := en.t.Metainfo()
+	hashes := shortInfoHashes(canon, en.t.Info(), mi.InfoBytes)
+
+	// Find any other live entries claiming any short hash of this torrent.
+	colliding := []*entry{en}
+	seen := map[*entry]bool{en: true}
+	addCollider := func(other *entry) {
+		if other != nil && !seen[other] {
+			seen[other] = true
+			colliding = append(colliding, other)
+		}
+	}
+	addCollider(e.byCanon[canon])
+	for _, h := range hashes {
+		addCollider(e.byHash[h])
+	}
+
+	if len(colliding) == 1 {
+		en.hasCanon = true
+		en.canon = canon
+		e.byCanon[canon] = en
+		for _, h := range hashes {
+			e.registerAliasLocked(en, h)
+		}
+		return en, nil
+	}
+
+	// Merge colliding cold entries into one fresh canonical *torrent.Torrent so dropping the
+	// duplicate cannot remove the winner's short hashes from anacrolix's torrentsByShortHash.
+	var mergedTrackers [][]string
+	var totalReaders int
+	var latestUsed time.Time
+	for _, c := range colliding {
+		mergedTrackers = append(mergedTrackers, c.t.Metainfo().AnnounceList...)
+		totalReaders += c.readers
+		if c.lastUsed.After(latestUsed) {
+			latestUsed = c.lastUsed
+		}
+		delete(e.entries, c.t)
+		if c.hasCanon && e.byCanon[c.canon] == c {
+			delete(e.byCanon, c.canon)
+		}
+		for _, h := range c.aliases {
+			if e.byHash[h] == c {
+				delete(e.byHash, h)
+			}
+		}
+		c.t.Drop()
+	}
+
+	fresh, _, err := e.cl.AddTorrentSpec(&torrent.TorrentSpec{
+		AddTorrentOpts: torrent.AddTorrentOpts{
+			InfoHash:         canon,
+			InfoBytes:        mi.InfoBytes,
+			PieceLayers:      mi.PieceLayers,
+			DeferStorageOpen: true,
+		},
+		Trackers: mergedTrackers,
+	})
+	if err != nil {
+		mergeErr := fmt.Errorf("merging hybrid torrent: %w", err)
+		for _, c := range colliding {
+			c.mergeErr = mergeErr
+			if c.merged != nil {
+				close(c.merged)
+			}
+		}
+		return nil, mergeErr
+	}
+	winner := &entry{
+		t:            fresh,
+		initialHash:  canon,
+		hasCanon:     true,
+		canon:        canon,
+		readers:      totalReaders,
+		lastUsed:     latestUsed,
+		merged:       make(chan struct{}),
+		deferStorage: true,
+	}
+	e.entries[fresh] = winner
+	e.byCanon[canon] = winner
+	for _, h := range hashes {
+		e.registerAliasLocked(winner, h)
+	}
+	for _, c := range colliding {
+		for _, h := range c.aliases {
+			e.registerAliasLocked(winner, h)
+		}
+		c.readers = 0
+		c.mergedInto = winner
+		if c.merged != nil {
+			close(c.merged)
+		}
+	}
+	return winner, nil
+}
+
+// shortInfoHashes returns the 20-byte routing hashes for a torrent whose metadata is available
+// (v1 hash and/or truncated v2 hash for hybrid torrents).
+func shortInfoHashes(canon metainfo.Hash, info *metainfo.Info, infoBytes []byte) []metainfo.Hash {
+	hashes := []metainfo.Hash{canon}
+	if info == nil || len(infoBytes) == 0 {
+		return hashes
+	}
+	if info.HasV1() {
+		if v1 := metainfo.HashBytes(infoBytes); !slices.Contains(hashes, v1) {
+			hashes = append(hashes, v1)
+		}
+	}
+	if info.HasV2() {
+		sum := sha256.Sum256(infoBytes)
+		var v2Short metainfo.Hash
+		copy(v2Short[:], sum[:20])
+		if !slices.Contains(hashes, v2Short) {
+			hashes = append(hashes, v2Short)
+		}
+	}
+	return hashes
 }
 
 func (e *Engine) registerAliasLocked(en *entry, ih metainfo.Hash) {

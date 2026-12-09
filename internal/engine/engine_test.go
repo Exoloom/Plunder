@@ -199,16 +199,39 @@ func TestPrefetchTrackerEnforcesUnionCapAndExpires(t *testing.T) {
 	}
 }
 
-func newOfflineEngine(t *testing.T) *Engine {
+type countingStorage struct {
+	storage.ClientImplCloser
+	dir        string
+	opens      int
+	openedDirs []string
+}
+
+func (cs *countingStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, ih metainfo.Hash) (storage.TorrentImpl, error) {
+	cs.opens++
+	tdir := filepath.Join(cs.dir, ih.HexString())
+	if err := os.MkdirAll(tdir, 0o755); err != nil {
+		return storage.TorrentImpl{}, err
+	}
+	// Create a marker file on open so tests can verify the opened directory survives merges and
+	// partial releases, and is deleted on final eviction.
+	if err := os.WriteFile(filepath.Join(tdir, "opened.marker"), []byte("ok"), 0o644); err != nil {
+		return storage.TorrentImpl{}, err
+	}
+	cs.openedDirs = append(cs.openedDirs, tdir)
+	return cs.ClientImplCloser.OpenTorrent(ctx, info, ih)
+}
+
+func newOfflineEngine(t *testing.T) (*Engine, *countingStorage) {
 	t.Helper()
 	dir := t.TempDir()
-	st := storage.NewFileOpts(storage.NewFileClientOpts{
+	base := storage.NewFileOpts(storage.NewFileClientOpts{
 		ClientBaseDir: dir,
 		TorrentDirMaker: func(base string, _ *metainfo.Info, ih metainfo.Hash) string {
 			return filepath.Join(base, ih.HexString())
 		},
 		PieceCompletion: storage.NewMapPieceCompletion(),
 	})
+	st := &countingStorage{ClientImplCloser: base, dir: dir}
 	cfg := torrent.NewDefaultClientConfig()
 	cfg.DataDir = dir
 	cfg.DefaultStorage = st
@@ -240,7 +263,7 @@ func newOfflineEngine(t *testing.T) *Engine {
 		byCanon: map[metainfo.Hash]*entry{},
 	}
 	t.Cleanup(e.Close)
-	return e
+	return e, st
 }
 
 func makeMultiFileInfo(t *testing.T, pieceLen int64, sizes ...int64) ([]byte, metainfo.Hash) {
@@ -309,7 +332,7 @@ func makeHybridInfo(t *testing.T) (infoBytes []byte, v1Hash, v2ShortHash metainf
 }
 
 func TestEngineMultiFilePrefetchCapAndActiveReaderExpiry(t *testing.T) {
-	e := newOfflineEngine(t)
+	e, _ := newOfflineEngine(t)
 	// Two 64 MiB episodes, 16 MiB pieces -> 8 pieces total: ep1=[0..3], ep2=[4..7].
 	infoBytes, ih := makeMultiFileInfo(t, 16*mb, 64*mb, 64*mb)
 	tor, _, err := e.cl.AddTorrentSpec(&torrent.TorrentSpec{
@@ -394,8 +417,10 @@ func TestEngineMultiFilePrefetchCapAndActiveReaderExpiry(t *testing.T) {
 }
 
 func TestEngineColdHybridDuplicateMergesBeforeStorage(t *testing.T) {
-	e := newOfflineEngine(t)
+	e, st := newOfflineEngine(t)
 	infoBytes, v1Hash, v2ShortHash := makeHybridInfo(t)
+	trV1 := "udp://tracker-v1.example:1337/announce"
+	trV2 := "udp://tracker-v2.example:1337/announce"
 
 	// Concurrently acquire the same hybrid torrent cold under both its v1 hash and its truncated
 	// v2 hash BEFORE metadata arrives, so anacrolix creates two separate *torrent.Torrent objects.
@@ -407,11 +432,11 @@ func TestEngineColdHybridDuplicateMergesBeforeStorage(t *testing.T) {
 	ch1 := make(chan acqRes, 1)
 	ch2 := make(chan acqRes, 1)
 	go func() {
-		tor, rel, err := e.Acquire(context.Background(), v1Hash, nil, 5*time.Second)
+		tor, rel, err := e.Acquire(context.Background(), v1Hash, []string{trV1}, 5*time.Second)
 		ch1 <- acqRes{tor, rel, err}
 	}()
 	go func() {
-		tor, rel, err := e.Acquire(context.Background(), v2ShortHash, nil, 5*time.Second)
+		tor, rel, err := e.Acquire(context.Background(), v2ShortHash, []string{trV2}, 5*time.Second)
 		ch2 <- acqRes{tor, rel, err}
 	}()
 
@@ -431,11 +456,12 @@ func TestEngineColdHybridDuplicateMergesBeforeStorage(t *testing.T) {
 	}
 
 	// Status before metadata must not race and must report both cold entries under their requested hashes.
-	if st := e.Status(); len(st) != 2 {
-		t.Fatalf("expected 2 cold status entries before metadata, got %d", len(st))
+	if status := e.Status(); len(status) != 2 {
+		t.Fatalf("expected 2 cold status entries before metadata, got %d", len(status))
 	}
 
-	// Deliver the hybrid info bytes to the truncated-v2 torrent first, then to the v1 torrent.
+	// Deliver the hybrid info bytes to the truncated-v2 torrent. Both callers should merge onto
+	// one fresh canonical torrent without even waiting for the v1 torrent to receive metadata.
 	e.mu.Lock()
 	torV2 := e.byHash[v2ShortHash].t
 	torV1 := e.byHash[v1Hash].t
@@ -450,9 +476,6 @@ func TestEngineColdHybridDuplicateMergesBeforeStorage(t *testing.T) {
 	if r2.err != nil {
 		t.Fatalf("Acquire(v2ShortHash): %v", r2.err)
 	}
-	if err := torV1.SetInfoBytes(infoBytes); err != nil {
-		t.Fatalf("SetInfoBytes on v1 torrent: %v", err)
-	}
 	r1 := <-ch1
 	if r1.err != nil {
 		t.Fatalf("Acquire(v1Hash): %v", r1.err)
@@ -462,9 +485,34 @@ func TestEngineColdHybridDuplicateMergesBeforeStorage(t *testing.T) {
 	if r1.tor != r2.tor {
 		t.Fatalf("cold hybrid acquisitions did not merge onto one *torrent.Torrent")
 	}
-	st := e.Status()
-	if len(st) != 1 || st[0].InfoHash != v1Hash.HexString() || st[0].ActiveStreams != 2 {
-		t.Fatalf("expected 1 merged entry (%s) with 2 active streams, got %+v", v1Hash.HexString(), st)
+	// anacrolix's internal client registry must still resolve BOTH hashes to the winner after the
+	// cold duplicates were dropped.
+	if got, ok := e.cl.Torrent(v1Hash); !ok || got != r1.tor {
+		t.Fatalf("cl.Torrent(v1Hash) = (%v, %v), want winner %v", got, ok, r1.tor)
+	}
+	if got, ok := e.cl.Torrent(v2ShortHash); !ok || got != r1.tor {
+		t.Fatalf("cl.Torrent(v2ShortHash) = (%v, %v), want winner %v", got, ok, r1.tor)
+	}
+	// Trackers supplied on BOTH requests must be preserved on the merged torrent.
+	var gotTrackers []string
+	for _, tier := range r1.tor.Metainfo().AnnounceList {
+		gotTrackers = append(gotTrackers, tier...)
+	}
+	if !slices.Contains(gotTrackers, trV1) || !slices.Contains(gotTrackers, trV2) {
+		t.Fatalf("merged torrent missing request trackers: got %v, want both %q and %q", gotTrackers, trV1, trV2)
+	}
+	// Storage must have been opened exactly once (for the canonical v1 hash).
+	if st.opens != 1 {
+		t.Fatalf("storage OpenTorrent called %d times, want 1 (dirs=%v)", st.opens, st.openedDirs)
+	}
+	marker := filepath.Join(e.dir, v1Hash.HexString(), "opened.marker")
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("expected opened storage marker at %s: %v", marker, err)
+	}
+
+	status := e.Status()
+	if len(status) != 1 || status[0].InfoHash != v1Hash.HexString() || status[0].ActiveStreams != 2 {
+		t.Fatalf("expected 1 merged entry (%s) with 2 active streams, got %+v", v1Hash.HexString(), status)
 	}
 
 	// PrefetchVideo must track against the merged entry.
@@ -472,15 +520,11 @@ func TestEngineColdHybridDuplicateMergesBeforeStorage(t *testing.T) {
 
 	// Releasing one caller must not evict the torrent or delete its storage dir.
 	r1.rel()
-	storageDir := filepath.Join(e.dir, v1Hash.HexString())
-	if err := os.MkdirAll(storageDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	e.sweep(time.Now().Add(2 * time.Hour))
 	if len(e.Status()) != 1 || e.Status()[0].ActiveStreams != 1 {
 		t.Fatalf("merged torrent evicted while second caller still active: %+v", e.Status())
 	}
-	if _, err := os.Stat(storageDir); err != nil {
+	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("storage directory deleted while second caller still active: %v", err)
 	}
 
@@ -491,7 +535,7 @@ func TestEngineColdHybridDuplicateMergesBeforeStorage(t *testing.T) {
 	if len(e.Status()) != 0 {
 		t.Fatalf("expected merged torrent evicted, got %+v", e.Status())
 	}
-	if _, err := os.Stat(storageDir); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(e.dir, v1Hash.HexString())); !os.IsNotExist(err) {
 		t.Fatalf("expected storage dir removed after eviction, stat err=%v", err)
 	}
 	e.mu.Lock()
