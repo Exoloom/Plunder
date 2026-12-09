@@ -8,9 +8,9 @@ import (
 
 // Readahead bounds. Streams start with a small window (startReadahead) so, for torrents with
 // small-to-moderate pieces, anacrolix/torrent does not flood peer request queues with dozens of
-// readahead pieces and starve piece-0 steals during startup; the window then ramps quickly up to
-// at least minCeiling (32 MiB) or about a minute of video. (Torrents with very large pieces still
-// keep a two-piece floor.)
+// readahead pieces and starve steals on the active read piece during startup; the window then
+// ramps quickly up to at least minCeiling (32 MiB) or about a minute of video. (Torrents with
+// very large pieces still keep a two-piece floor.)
 const (
 	startReadahead = 2 << 20
 	minCeiling     = 32 << 20
@@ -36,9 +36,10 @@ type Readahead struct {
 // ReadaheadFor picks the window for streaming a file of fileLen bytes from a torrent with
 // pieceLen-byte pieces. fixed > 0 (READAHEAD set to a size) disables the automatic policy.
 //
-// Automatic policy: the window starts small (2 MiB or two pieces) right after opening or seeking
-// so header probes and seeks don't immediately queue dozens of readahead pieces ahead of piece 0,
-// then ramps rapidly with contiguous reads up to about bufferSeconds of video (at least 32 MiB).
+// Automatic policy: the window starts small (the larger of 2 MiB or two pieces) right after
+// opening or seeking so header probes and seeks don't immediately queue dozens of readahead
+// pieces ahead of the read position, then ramps rapidly with contiguous reads toward roughly
+// bufferSeconds of video (bounded to 32–512 MiB).
 func ReadaheadFor(fileLen, pieceLen, fixed int64) Readahead {
 	if fixed > 0 {
 		return Readahead{Floor: fixed, Ceiling: fixed}
