@@ -193,7 +193,7 @@ All settings are environment variables. The defaults suit most setups. Prefer an
 | `SEED_RATIO` | `1.5` | Seed after playback until uploaded = ratio × downloaded; `0` turns it off |
 | `SEED_TIME` | `24h` | Stop seeding this long after the last stream closed |
 | `IDLE_TIMEOUT` | `30m` | Keep a torrent at least this long after playback, for quick resuming |
-| `READAHEAD` | `auto` | Data fetched ahead of playback; `auto` starts at the larger of 2 MiB or two pieces and ramps toward roughly a minute of video (bounded to 32–512 MiB) |
+| `READAHEAD` | `auto` | Data fetched ahead of playback; `auto` starts at the larger of 2 MiB or two pieces (capped at 512 MiB) and ramps toward roughly a minute of video (target bounded to 32–512 MiB) |
 | `METADATA_TIMEOUT` | `60s` | How long to wait for a torrent's metadata |
 | `UPSTREAM_TIMEOUT` | `10s` | Timeout per upstream addon request |
 | `PASSTHROUGH_HTTP` | `true` | Return upstream HTTP streams unchanged |

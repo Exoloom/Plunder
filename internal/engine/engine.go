@@ -61,15 +61,16 @@ const (
 
 // Video players (mpv, ffmpeg, AVPlayer) probe the tail of MP4/MKV/AVI/WMV files for their index
 // (moov atom, Cues, idx1) right after reading the header. Prefetching this many trailing bytes
-// lets the tail download in parallel with the initial header read, bounded per torrent so large
-// pieces or multi-file probes cannot saturate anacrolix/torrent's 64 MiB MaxUnverifiedBytes
-// budget and starve readahead.
+// lets the tail download in parallel with the initial header read. Bounded per torrent at half of
+// anacrolix/torrent's 64 MiB client-wide MaxUnverifiedBytes so large pieces or multi-file probes
+// on a torrent cannot fill that budget on their own and starve readahead.
 const (
 	videoTailPrefetchBytes = 1 << 20
 	maxTailPrefetchBytes   = 16 << 20
 	maxPrefetchBytes       = 32 << 20
-	// How long a prefetched piece keeps its PiecePriorityNext priority before sweep cancels it.
-	// Long enough to span HEAD->GET and head->EOF probes without leaking background downloads.
+	// Age threshold after which the 30s sweep cancels a prefetched piece's PiecePriorityNext
+	// (typically observed at age 30-60s). Long enough to span HEAD->GET and head->EOF probes
+	// without leaking background downloads.
 	prefetchTTL = 30 * time.Second
 )
 
@@ -93,18 +94,44 @@ type Engine struct {
 	storage storage.ClientImplCloser
 
 	mu sync.Mutex
-	// One entry per live *torrent.Torrent, indexed by every hash alias (requested and canonical,
-	// since hybrid torrents added by truncated v2 hash switch to v1 once metadata arrives).
+	// One entry per live *torrent.Torrent, indexed by every requested/canonical hash alias (byHash)
+	// and by canonical post-metadata hash (byCanon) so concurrent cold acquisitions of a hybrid
+	// torrent under v1 and truncated-v2 hashes merge onto one owner before opening shared storage.
 	entries map[*torrent.Torrent]*entry
 	byHash  map[metainfo.Hash]*entry
+	byCanon map[metainfo.Hash]*entry
 }
 
 type entry struct {
-	t        *torrent.Torrent
-	aliases  []metainfo.Hash
-	readers  int
-	lastUsed time.Time
-	prefetch prefetchTracker
+	t           *torrent.Torrent
+	initialHash metainfo.Hash
+	hasCanon    bool
+	canon       metainfo.Hash
+	aliases     []metainfo.Hash // every hash registered in byHash for this entry
+	readers     int
+	lastUsed    time.Time
+	prefetch    prefetchTracker
+
+	// Storage is opened lazily after GotInfo + canonical deduplication so two cold hybrid
+	// instances can never open the same canonical storage directory.
+	deferStorage  bool
+	openMu        sync.Mutex
+	openedStorage bool
+}
+
+func (en *entry) ensureStorage(e *Engine) error {
+	en.openMu.Lock()
+	defer en.openMu.Unlock()
+	if !en.deferStorage || en.openedStorage {
+		return nil
+	}
+	if err := en.t.OpenStorage(context.Background(), nil); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	en.openedStorage = true
+	e.mu.Unlock()
+	return nil
 }
 
 func (en *entry) addAlias(ih metainfo.Hash) bool {
@@ -113,6 +140,20 @@ func (en *entry) addAlias(ih metainfo.Hash) bool {
 	}
 	en.aliases = append(en.aliases, ih)
 	return true
+}
+
+// canonicalHash returns the torrent's canonical hash if metadata has arrived (via GotInfo's
+// happens-before channel close), otherwise the hash it was originally added under.
+func (en *entry) canonicalHash() (metainfo.Hash, bool) {
+	if en.hasCanon {
+		return en.canon, true
+	}
+	select {
+	case <-en.t.GotInfo():
+		return en.t.InfoHash(), true
+	default:
+		return en.initialHash, false
+	}
 }
 
 func New(opts Options) (*Engine, error) {
@@ -170,6 +211,7 @@ func New(opts Options) (*Engine, error) {
 		storage: st,
 		entries: map[*torrent.Torrent]*entry{},
 		byHash:  map[metainfo.Hash]*entry{},
+		byCanon: map[metainfo.Hash]*entry{},
 	}, nil
 }
 
@@ -183,9 +225,12 @@ func (e *Engine) Acquire(ctx context.Context, ih metainfo.Hash, trackers []strin
 	if ok {
 		en.t.AddTrackers(tiers)
 	} else {
-		t, _, err := e.cl.AddTorrentSpec(&torrent.TorrentSpec{
-			AddTorrentOpts: torrent.AddTorrentOpts{InfoHash: ih},
-			Trackers:       tiers,
+		t, added, err := e.cl.AddTorrentSpec(&torrent.TorrentSpec{
+			AddTorrentOpts: torrent.AddTorrentOpts{
+				InfoHash:         ih,
+				DeferStorageOpen: true,
+			},
+			Trackers: tiers,
 		})
 		if err != nil {
 			e.mu.Unlock()
@@ -194,7 +239,7 @@ func (e *Engine) Acquire(ctx context.Context, ih metainfo.Hash, trackers []strin
 		if existing, exists := e.entries[t]; exists {
 			en = existing
 		} else {
-			en = &entry{t: t}
+			en = &entry{t: t, initialHash: ih, deferStorage: added}
 			e.entries[t] = en
 			e.log.Info("torrent added", "infohash", ih.HexString())
 		}
@@ -204,10 +249,11 @@ func (e *Engine) Acquire(ctx context.Context, ih metainfo.Hash, trackers []strin
 	en.lastUsed = time.Now()
 	e.mu.Unlock()
 
+	owned := en
 	release = sync.OnceFunc(func() {
 		e.mu.Lock()
-		en.readers--
-		en.lastUsed = time.Now()
+		owned.readers--
+		owned.lastUsed = time.Now()
 		e.mu.Unlock()
 	})
 
@@ -215,12 +261,29 @@ func (e *Engine) Acquire(ctx context.Context, ih metainfo.Hash, trackers []strin
 	defer timer.Stop()
 	select {
 	case <-en.t.GotInfo():
-		// Hybrid torrents added by truncated v2 hash switch InfoHash() to v1 once metadata
-		// arrives; alias the canonical hash so later requests share this entry and eviction
-		// removes its storage directory.
+		// Metadata has arrived, so InfoHash() is now fixed to the canonical hash (v1 for hybrid
+		// torrents). Deduplicate before opening storage in case another cold entry for the same
+		// hybrid torrent already claimed this canonical hash under a different alias.
+		canon := en.t.InfoHash()
 		e.mu.Lock()
-		e.registerAliasLocked(en, en.t.InfoHash())
+		winner := e.claimCanonicalLocked(en, ih, canon)
+		if winner != en {
+			en.readers--
+			en.lastUsed = time.Now()
+			winner.readers++
+			winner.lastUsed = time.Now()
+			owned = winner
+			if en.readers == 0 {
+				e.evictLocked(en, "merged duplicate hybrid torrent")
+			}
+			en = winner
+		}
 		e.mu.Unlock()
+
+		if err := en.ensureStorage(e); err != nil {
+			release()
+			return nil, nil, fmt.Errorf("opening torrent storage: %w", err)
+		}
 		return en.t, release, nil
 	case <-ctx.Done():
 		release()
@@ -231,10 +294,21 @@ func (e *Engine) Acquire(ctx context.Context, ih metainfo.Hash, trackers []strin
 	}
 }
 
-func (e *Engine) registerAliasLocked(en *entry, ih metainfo.Hash) {
-	if en.addAlias(ih) {
-		e.byHash[ih] = en
+func (e *Engine) claimCanonicalLocked(en *entry, reqHash, canon metainfo.Hash) *entry {
+	if existing, ok := e.byCanon[canon]; ok && existing != en {
+		e.registerAliasLocked(existing, reqHash)
+		return existing
 	}
+	en.hasCanon = true
+	en.canon = canon
+	e.byCanon[canon] = en
+	e.registerAliasLocked(en, canon)
+	return en
+}
+
+func (e *Engine) registerAliasLocked(en *entry, ih metainfo.Hash) {
+	en.addAlias(ih)
+	e.byHash[ih] = en
 }
 
 // PickFile chooses the file to stream: by index when given (idx >= 0), else by the filename hint,
@@ -336,11 +410,9 @@ type prefetchTracker struct {
 
 func (pt *prefetchTracker) prune(now time.Time, ops pieceOps) {
 	for pi, ts := range pt.pieces {
-		if ops.isComplete(pi) {
-			delete(pt.pieces, pi)
-			continue
-		}
-		if now.Sub(ts) >= prefetchTTL {
+		if ops.isComplete(pi) || now.Sub(ts) >= prefetchTTL {
+			// Clear the explicit prefetch priority even for completed pieces so an invalidated
+			// completion can never resume downloading outside the cap and TTL.
 			ops.cancel(pi)
 			delete(pt.pieces, pi)
 		}
@@ -534,19 +606,24 @@ func (o Options) evictReason(idleFor time.Duration, hasInfo bool, uploaded, down
 // evictLocked drops a torrent and deletes its data. Done under the lock so a concurrent Acquire
 // can't re-add the same torrent while its files are being removed.
 func (e *Engine) evictLocked(en *entry, reason string) {
-	canon := en.t.InfoHash()
-	en.addAlias(canon)
 	delete(e.entries, en.t)
-	for _, ih := range en.aliases {
-		delete(e.byHash, ih)
+	if en.hasCanon && e.byCanon[en.canon] == en {
+		delete(e.byCanon, en.canon)
 	}
-	en.t.Drop()
 	for _, ih := range en.aliases {
-		if err := os.RemoveAll(filepath.Join(e.dir, ih.HexString())); err != nil {
-			e.log.Warn("removing torrent data", "infohash", ih.HexString(), "err", err)
+		if e.byHash[ih] == en {
+			delete(e.byHash, ih)
 		}
 	}
-	e.log.Info("torrent evicted", "infohash", canon.HexString(), "reason", reason)
+	en.t.Drop()
+	// Drop() stops metadata processing, so reading canonicalHash() afterwards is race-free.
+	logHash, _ := en.canonicalHash()
+	if en.openedStorage && en.hasCanon {
+		if err := os.RemoveAll(filepath.Join(e.dir, en.canon.HexString())); err != nil {
+			e.log.Warn("removing torrent data", "infohash", en.canon.HexString(), "err", err)
+		}
+	}
+	e.log.Info("torrent evicted", "infohash", logHash.HexString(), "reason", reason)
 }
 
 type TorrentStatus struct {
@@ -568,11 +645,12 @@ func (e *Engine) Status() []TorrentStatus {
 	out := make([]TorrentStatus, 0, len(e.entries))
 	now := time.Now()
 	for _, en := range e.entries {
-		s := TorrentStatus{InfoHash: en.t.InfoHash().HexString(), ActiveStreams: en.readers}
+		ih, hasInfo := en.canonicalHash()
+		s := TorrentStatus{InfoHash: ih.HexString(), ActiveStreams: en.readers}
 		if en.readers == 0 {
 			s.IdleSeconds = int64(now.Sub(en.lastUsed).Seconds())
 		}
-		if en.t.Info() != nil {
+		if hasInfo {
 			s.Name = en.t.Name()
 			s.Size = en.t.Length()
 			s.BytesCompleted = en.t.BytesCompleted()

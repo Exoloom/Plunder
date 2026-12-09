@@ -2,8 +2,11 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -173,13 +176,23 @@ func TestPrefetchTrackerEnforcesUnionCapAndExpires(t *testing.T) {
 		t.Fatalf("after ep2: pieces=%v raised=%v", pt.pieces, ops.raised)
 	}
 
-	// Mark piece 10 complete and advance past prefetchTTL: piece 10 is dropped without cancel,
-	// while incomplete piece 19 is cancelled.
+	// Completed piece 10 must also have its explicit PiecePriorityNext cleared on prune so an
+	// invalidated completion can never resume downloading outside the cap and TTL.
 	ops.complete[10] = true
+	ops.cancelled = nil
+	pt.prune(t0.Add(2*time.Second), ops)
+	if !slices.Equal(ops.cancelled, []int{10}) {
+		t.Fatalf("prune should clear explicit priority on completed piece [10], got %v", ops.cancelled)
+	}
+	if len(pt.pieces) != 1 || !ops.raised[19] {
+		t.Fatalf("piece 19 should remain tracked before TTL, pieces=%v raised=%v", pt.pieces, ops.raised)
+	}
+
+	// Advance past prefetchTTL: incomplete piece 19 expires and is cancelled.
 	ops.cancelled = nil
 	pt.prune(t0.Add(time.Second+prefetchTTL), ops)
 	if !slices.Equal(ops.cancelled, []int{19}) {
-		t.Fatalf("prune should cancel only incomplete expired piece [19], got %v", ops.cancelled)
+		t.Fatalf("prune should cancel expired piece [19], got %v", ops.cancelled)
 	}
 	if len(pt.pieces) != 0 {
 		t.Fatalf("expected empty tracker after prune, got %v", pt.pieces)
@@ -192,7 +205,7 @@ func newOfflineEngine(t *testing.T) *Engine {
 	st := storage.NewFileOpts(storage.NewFileClientOpts{
 		ClientBaseDir: dir,
 		TorrentDirMaker: func(base string, _ *metainfo.Info, ih metainfo.Hash) string {
-			return base + "/" + ih.HexString()
+			return filepath.Join(base, ih.HexString())
 		},
 		PieceCompletion: storage.NewMapPieceCompletion(),
 	})
@@ -224,6 +237,7 @@ func newOfflineEngine(t *testing.T) *Engine {
 		storage: st,
 		entries: map[*torrent.Torrent]*entry{},
 		byHash:  map[metainfo.Hash]*entry{},
+		byCanon: map[metainfo.Hash]*entry{},
 	}
 	t.Cleanup(e.Close)
 	return e
@@ -254,6 +268,46 @@ func makeMultiFileInfo(t *testing.T, pieceLen int64, sizes ...int64) ([]byte, me
 	return infoBytes, metainfo.HashBytes(infoBytes)
 }
 
+// makeHybridInfo builds a minimal valid BitTorrent v1+v2 hybrid info dict and returns its
+// bencoded bytes, v1 infohash, and truncated v2 infohash (first 20 bytes of SHA-256).
+func makeHybridInfo(t *testing.T) (infoBytes []byte, v1Hash, v2ShortHash metainfo.Hash) {
+	t.Helper()
+	const pieceLen = 16 << 10
+	data := make([]byte, pieceLen)
+	v2Root := sha256.Sum256(data)
+	v1Piece := metainfo.HashBytes(data)
+
+	info := metainfo.Info{
+		Name:        "hybrid.mp4",
+		PieceLength: pieceLen,
+		Length:      pieceLen,
+		Pieces:      v1Piece[:],
+		MetaVersion: 2,
+		FileTree: metainfo.FileTree{
+			Dir: map[string]metainfo.FileTree{
+				"hybrid.mp4": {
+					File: metainfo.FileTreeFile{
+						Length:     pieceLen,
+						PiecesRoot: string(v2Root[:]),
+					},
+				},
+			},
+		},
+	}
+	var err error
+	infoBytes, err = bencode.Marshal(&info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Hash = metainfo.HashBytes(infoBytes)
+	v2Full := sha256.Sum256(infoBytes)
+	copy(v2ShortHash[:], v2Full[:20])
+	if v1Hash == v2ShortHash {
+		t.Fatal("v1 and truncated v2 hashes unexpectedly equal")
+	}
+	return infoBytes, v1Hash, v2ShortHash
+}
+
 func TestEngineMultiFilePrefetchCapAndActiveReaderExpiry(t *testing.T) {
 	e := newOfflineEngine(t)
 	// Two 64 MiB episodes, 16 MiB pieces -> 8 pieces total: ep1=[0..3], ep2=[4..7].
@@ -267,8 +321,9 @@ func TestEngineMultiFilePrefetchCapAndActiveReaderExpiry(t *testing.T) {
 	<-tor.GotInfo()
 
 	e.mu.Lock()
-	en := &entry{t: tor, readers: 1, lastUsed: time.Now()}
+	en := &entry{t: tor, initialHash: ih, hasCanon: true, canon: ih, readers: 1, lastUsed: time.Now()}
 	e.entries[tor] = en
+	e.byCanon[ih] = en
 	e.registerAliasLocked(en, ih)
 	e.mu.Unlock()
 
@@ -295,82 +350,154 @@ func TestEngineMultiFilePrefetchCapAndActiveReaderExpiry(t *testing.T) {
 		}
 	}
 
-	// Sweep past prefetchTTL while readers == 1 (overlapping stream): ep2's stale prefetch
-	// pieces must expire independently of active streams without evicting the torrent.
-	e.sweep(time.Now().Add(prefetchTTL + time.Second))
-	for _, pi := range []int{4, 7} {
-		if got := tor.Piece(pi).State().Priority; got != torrent.PiecePriorityNone {
-			t.Fatalf("ep2 piece %d priority = %v after TTL sweep, want None", pi, got)
+	// Open a real Reader on ep2 and start a blocked Read on piece 4 so piece 4 gets
+	// PiecePriorityNow from the reader (in addition to PiecePriorityNext from prefetch).
+	readCtx, cancelRead := context.WithCancel(context.Background())
+	reader := files[1].NewReader()
+	reader.SetContext(readCtx)
+	reader.SetReadahead(0)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		var buf [16]byte
+		_, _ = reader.Read(buf[:])
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for tor.Piece(4).State().Priority != torrent.PiecePriorityNow {
+		if time.Now().After(deadline) {
+			t.Fatalf("reader never raised piece 4 to Now (got %v)", tor.Piece(4).State().Priority)
 		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Sweep past prefetchTTL while the real reader is active: piece 7 (prefetch only) must drop
+	// to None, while piece 4 must KEEP PiecePriorityNow from the active reader.
+	e.sweep(time.Now().Add(prefetchTTL + time.Second))
+	if got := tor.Piece(7).State().Priority; got != torrent.PiecePriorityNone {
+		t.Fatalf("ep2 tail piece 7 priority = %v after TTL sweep, want None", got)
+	}
+	if got := tor.Piece(4).State().Priority; got != torrent.PiecePriorityNow {
+		t.Fatalf("active reader piece 4 priority = %v after TTL sweep, want Now", got)
+	}
+
+	// Closing the reader must drop piece 4 all the way to None (not Next), proving sweep cleared
+	// the underlying explicit prefetch priority while preserving the reader's priority.
+	cancelRead()
+	<-readDone
+	reader.Close()
+	if got := tor.Piece(4).State().Priority; got != torrent.PiecePriorityNone {
+		t.Fatalf("piece 4 priority = %v after reader closed, want None", got)
 	}
 	if len(e.Status()) != 1 {
 		t.Fatalf("active torrent was unexpectedly evicted")
 	}
 }
 
-func TestEngineHashAliasesShareEntryAndEvictSafely(t *testing.T) {
+func TestEngineColdHybridDuplicateMergesBeforeStorage(t *testing.T) {
 	e := newOfflineEngine(t)
-	infoBytes, canonHash := makeMultiFileInfo(t, 256<<10, 4*mb)
-	aliasHash := metainfo.NewHashFromHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	infoBytes, v1Hash, v2ShortHash := makeHybridInfo(t)
 
-	tor, _, err := e.cl.AddTorrentSpec(&torrent.TorrentSpec{
-		AddTorrentOpts: torrent.AddTorrentOpts{InfoHash: canonHash, InfoBytes: infoBytes},
-	})
-	if err != nil {
-		t.Fatal(err)
+	// Concurrently acquire the same hybrid torrent cold under both its v1 hash and its truncated
+	// v2 hash BEFORE metadata arrives, so anacrolix creates two separate *torrent.Torrent objects.
+	type acqRes struct {
+		tor *torrent.Torrent
+		rel func()
+		err error
 	}
-	<-tor.GotInfo()
+	ch1 := make(chan acqRes, 1)
+	ch2 := make(chan acqRes, 1)
+	go func() {
+		tor, rel, err := e.Acquire(context.Background(), v1Hash, nil, 5*time.Second)
+		ch1 <- acqRes{tor, rel, err}
+	}()
+	go func() {
+		tor, rel, err := e.Acquire(context.Background(), v2ShortHash, nil, 5*time.Second)
+		ch2 <- acqRes{tor, rel, err}
+	}()
 
-	// Seed engine with an entry registered under aliasHash (simulating a hybrid torrent initially
-	// acquired by its truncated v2 hash whose canonical InfoHash() switched to canonHash).
+	// Wait until both cold entries exist before metadata arrives.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		e.mu.Lock()
+		n := len(e.entries)
+		e.mu.Unlock()
+		if n == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for 2 cold entries, got %d", n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Status before metadata must not race and must report both cold entries under their requested hashes.
+	if st := e.Status(); len(st) != 2 {
+		t.Fatalf("expected 2 cold status entries before metadata, got %d", len(st))
+	}
+
+	// Deliver the hybrid info bytes to the truncated-v2 torrent first, then to the v1 torrent.
 	e.mu.Lock()
-	en := &entry{t: tor, lastUsed: time.Now()}
-	e.entries[tor] = en
-	e.registerAliasLocked(en, aliasHash)
+	torV2 := e.byHash[v2ShortHash].t
+	torV1 := e.byHash[v1Hash].t
 	e.mu.Unlock()
+	if torV1 == torV2 {
+		t.Fatal("expected two distinct cold *torrent.Torrent instances before metadata")
+	}
+	if err := torV2.SetInfoBytes(infoBytes); err != nil {
+		t.Fatalf("SetInfoBytes on v2 torrent: %v", err)
+	}
+	r2 := <-ch2
+	if r2.err != nil {
+		t.Fatalf("Acquire(v2ShortHash): %v", r2.err)
+	}
+	if err := torV1.SetInfoBytes(infoBytes); err != nil {
+		t.Fatalf("SetInfoBytes on v1 torrent: %v", err)
+	}
+	r1 := <-ch1
+	if r1.err != nil {
+		t.Fatalf("Acquire(v1Hash): %v", r1.err)
+	}
 
-	// Acquire via aliasHash and via canonHash: both must resolve to the same entry.
-	t1, rel1, err := e.Acquire(context.Background(), aliasHash, nil, time.Second)
-	if err != nil {
+	// Both callers must receive the single winning *torrent.Torrent, with 1 live entry and 2 readers.
+	if r1.tor != r2.tor {
+		t.Fatalf("cold hybrid acquisitions did not merge onto one *torrent.Torrent")
+	}
+	st := e.Status()
+	if len(st) != 1 || st[0].InfoHash != v1Hash.HexString() || st[0].ActiveStreams != 2 {
+		t.Fatalf("expected 1 merged entry (%s) with 2 active streams, got %+v", v1Hash.HexString(), st)
+	}
+
+	// PrefetchVideo must track against the merged entry.
+	e.PrefetchVideo(r1.tor, r1.tor.Files()[0])
+
+	// Releasing one caller must not evict the torrent or delete its storage dir.
+	r1.rel()
+	storageDir := filepath.Join(e.dir, v1Hash.HexString())
+	if err := os.MkdirAll(storageDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t2, rel2, err := e.Acquire(context.Background(), canonHash, nil, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if t1 != t2 {
-		t.Fatalf("expected same *torrent.Torrent for alias and canonical hash")
-	}
-	if len(e.Status()) != 1 || e.Status()[0].ActiveStreams != 2 {
-		t.Fatalf("expected 1 status entry with 2 active streams, got %+v", e.Status())
-	}
-
-	// PrefetchVideo must find the shared entry even though it was originally added under aliasHash.
-	e.PrefetchVideo(t1, t1.Files()[0])
-	e.mu.Lock()
-	tracked := len(en.prefetch.pieces)
-	e.mu.Unlock()
-	if tracked == 0 {
-		t.Fatalf("expected PrefetchVideo to track pieces on aliased entry")
-	}
-
-	// Releasing only one alias must NOT allow sweep to evict the torrent while the other is active.
-	rel1()
 	e.sweep(time.Now().Add(2 * time.Hour))
 	if len(e.Status()) != 1 || e.Status()[0].ActiveStreams != 1 {
-		t.Fatalf("torrent evicted while second alias still active: %+v", e.Status())
+		t.Fatalf("merged torrent evicted while second caller still active: %+v", e.Status())
+	}
+	if _, err := os.Stat(storageDir); err != nil {
+		t.Fatalf("storage directory deleted while second caller still active: %v", err)
 	}
 
-	// Once both release and IdleTimeout passes, sweep evicts the torrent and cleans both aliases.
-	rel2()
+	// Once the second caller releases and idle expires, sweep evicts cleanly and removes both
+	// aliases and the canonical storage directory.
+	r2.rel()
 	e.sweep(time.Now().Add(2 * time.Hour))
 	if len(e.Status()) != 0 {
-		t.Fatalf("expected torrent evicted, got %+v", e.Status())
+		t.Fatalf("expected merged torrent evicted, got %+v", e.Status())
+	}
+	if _, err := os.Stat(storageDir); !os.IsNotExist(err) {
+		t.Fatalf("expected storage dir removed after eviction, stat err=%v", err)
 	}
 	e.mu.Lock()
-	remainingHashes := len(e.byHash)
+	remHash, remCanon := len(e.byHash), len(e.byCanon)
 	e.mu.Unlock()
-	if remainingHashes != 0 {
-		t.Fatalf("expected all hash aliases removed, %d remaining", remainingHashes)
+	if remHash != 0 || remCanon != 0 {
+		t.Fatalf("expected all maps empty after eviction, byHash=%d byCanon=%d", remHash, remCanon)
 	}
 }
