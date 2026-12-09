@@ -19,6 +19,7 @@ import (
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
+	"golang.org/x/time/rate"
 )
 
 // ErrMetadataTimeout is returned when no peer sent the torrent's metadata in time.
@@ -37,6 +38,20 @@ var defaultTrackers = []string{
 
 // Torrents that never got metadata are dropped sooner than ones that played.
 const noInfoIdleTimeout = 2 * time.Minute
+
+// Peer dialing, raised from the library defaults (10 dials/s, 25 half-open per torrent, 100 in
+// total, 20s timeout) so playback finds good peers within a second or two. Peer lists are full of
+// stale addresses: with the defaults, dials waiting on the rate limit or on dead peers hold every
+// half-open slot while live peers further down the list wait their turn. Kept moderate so bursts
+// through gluetun and home routers stay well under their connection-tracking limits.
+const (
+	dialsPerSecond          = 50
+	halfOpenConnsPerTorrent = 60
+	totalHalfOpenConns      = 200
+	// Dial timeout when few peers are queued; the library shortens it as the queue grows, down to
+	// its 3s minimum. Live peers answer well within this, even through a VPN.
+	nominalDialTimeout = 8 * time.Second
+)
 
 type Options struct {
 	DataDir     string
@@ -95,6 +110,10 @@ func New(opts Options) (*Engine, error) {
 	cfg.Seed = opts.Upload
 	// UPnP/NAT-PMP is pointless behind a VPN or Docker NAT; gluetun handles forwarding instead.
 	cfg.NoDefaultPortForwarding = true
+	cfg.DialRateLimiter = rate.NewLimiter(dialsPerSecond, dialsPerSecond)
+	cfg.HalfOpenConnsPerTorrent = halfOpenConnsPerTorrent
+	cfg.TotalHalfOpenConns = totalHalfOpenConns
+	cfg.NominalDialTimeout = nominalDialTimeout
 	// The library is chatty below warn level; only let that through when debugging.
 	libHandler := opts.Logger.Handler()
 	if !opts.Logger.Enabled(context.Background(), slog.LevelDebug) {
