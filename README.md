@@ -32,85 +32,145 @@ flowchart LR
 
 ## Quick start
 
-Needs Docker with Compose. Make a folder for Plunder and download its settings file:
-
-```sh
-mkdir plunder && cd plunder
-curl -fsSL https://raw.githubusercontent.com/Exoloom/Plunder/main/.env.example -o .env
-```
-
-Fill in `.env`:
-
-| Setting | What to put there |
-| --- | --- |
-| `BASE_URL` | The address your devices reach the server on, e.g. `http://192.168.1.10:8080`. Not `localhost`. |
-| `TOKEN` | A random secret of 16+ characters: `openssl rand -hex 16` |
-| `UPSTREAM_ADDONS` | Install URLs of your torrent addons, comma separated, configured **without** debrid |
-
-Then pick how Plunder reaches the internet:
-
-<details open>
-<summary><b>With your existing gluetun</b> (recommended)</summary>
-
-Add Plunder's port to your gluetun container and recreate it:
+Add Plunder to the compose file that runs your [gluetun](https://github.com/qdm12/gluetun), and publish Plunder's port
+on gluetun:
 
 ```yaml
-ports:
-  - 8080:8080   # Plunder; if 8080 is taken, use another port and set PLUNDER_PORT
+services:
+  gluetun:
+    # ...your existing gluetun settings...
+    ports:
+      - 8080:8080 # Plunder
+
+  plunder:
+    image: ghcr.io/exoloom/plunder:latest
+    container_name: plunder
+    network_mode: service:gluetun # container:gluetun if gluetun is in another compose file
+    environment:
+      BASE_URL: http://192.168.1.10:8080 # how your devices reach Plunder, not localhost
+      TOKEN: your-random-secret # openssl rand -hex 16
+      UPSTREAM_ADDONS: https://your-torrent-addon/manifest.json
+    volumes:
+      - plunder-data:/data
+    restart: unless-stopped
+
+volumes:
+  plunder-data:
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Exoloom/Plunder/main/docker-compose.yml
 docker compose up -d
 ```
 
-Your container has another name? Set `GLUETUN_CONTAINER`. After recreating gluetun, run `docker compose up -d` again.
+`UPSTREAM_ADDONS` takes the install URLs of the addons whose torrents Plunder serves (Torrentio, MediaFusion, Comet,
+Knightcrawler, …), comma separated. Configure them **without** debrid. If 8080 is taken inside gluetun, for example by
+qBittorrent, add `LISTEN_ADDR: :8090` and publish that port instead. Everything else is optional: see
+[Configuration](#configuration).
 
-For gluetun's forwarded port (faster starts, more peers), give an API key access to `GET /v1/portforward` in
-gluetun's [control server auth](https://github.com/qdm12/gluetun-wiki/blob/main/setup/advanced/control-server.md) and
-set `GLUETUN_API_KEY`. Skip this if another torrent client in that gluetun already uses the port.
+<details>
+<summary><b>Port forwarding</b> (faster starts, more peers)</summary>
+
+With `VPN_PORT_FORWARDING=on` in gluetun, Plunder can listen for peers on the forwarded port. Give an API key access
+to `GET /v1/portforward` in gluetun's
+[control server auth](https://github.com/qdm12/gluetun-wiki/blob/main/setup/advanced/control-server.md) and add to
+Plunder's `environment`:
+
+```yaml
+      GLUETUN_CONTROL_URL: http://127.0.0.1:8000
+      GLUETUN_API_KEY: your-gluetun-api-key
+```
+
+Skip this if another torrent client in the same gluetun already uses the forwarded port.
 
 </details>
 
 <details>
-<summary><b>With a new gluetun</b></summary>
+<summary><b>No gluetun yet</b></summary>
 
-Starts gluetun and Plunder together, set up for ProtonVPN over WireGuard with port forwarding. Paste your WireGuard
-key into `gluetun.env`; for other providers, edit it following the
-[gluetun wiki](https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers).
+A complete stack for ProtonVPN over WireGuard with port forwarding. For other providers, change gluetun's settings
+following the [gluetun wiki](https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers).
 
-```sh
-curl -fsSLO https://raw.githubusercontent.com/Exoloom/Plunder/main/examples/docker-compose.gluetun.yml
-curl -fsSLO https://raw.githubusercontent.com/Exoloom/Plunder/main/examples/gluetun-auth.toml
-curl -fsSL https://raw.githubusercontent.com/Exoloom/Plunder/main/examples/gluetun.env.example -o gluetun.env
-docker compose -f docker-compose.gluetun.yml up -d
+```yaml
+services:
+  gluetun:
+    image: qmcgaw/gluetun:v3
+    container_name: gluetun
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      VPN_SERVICE_PROVIDER: protonvpn
+      VPN_TYPE: wireguard
+      WIREGUARD_PRIVATE_KEY: your-wireguard-key
+      VPN_PORT_FORWARDING: "on"
+      PORT_FORWARD_ONLY: "on"
+      HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE: '{"auth":"apikey","apikey":"your-gluetun-api-key"}'
+    ports:
+      - 8080:8080 # Plunder
+    restart: unless-stopped
+
+  plunder:
+    image: ghcr.io/exoloom/plunder:latest
+    container_name: plunder
+    network_mode: service:gluetun
+    depends_on:
+      gluetun:
+        condition: service_healthy
+    environment:
+      BASE_URL: http://192.168.1.10:8080
+      TOKEN: your-random-secret
+      UPSTREAM_ADDONS: https://your-torrent-addon/manifest.json
+      GLUETUN_CONTROL_URL: http://127.0.0.1:8000
+      GLUETUN_API_KEY: your-gluetun-api-key # the same value as in gluetun
+    volumes:
+      - plunder-data:/data
+    restart: unless-stopped
+
+volumes:
+  plunder-data:
 ```
+
+For ProtonVPN, get the key from account.protonvpn.com → Downloads → WireGuard configuration, with **NAT-PMP (Port
+Forwarding)** enabled and a P2P server.
 
 </details>
 
 <details>
 <summary><b>Without a VPN</b></summary>
 
-Every peer in the swarm sees your IP address.
+Every peer in the swarm sees your IP address. Forward port 42069 (TCP and UDP) on your router for faster starts.
 
-```sh
-curl -fsSLO https://raw.githubusercontent.com/Exoloom/Plunder/main/examples/docker-compose.no-vpn.yml
-docker compose -f docker-compose.no-vpn.yml up -d
+```yaml
+services:
+  plunder:
+    image: ghcr.io/exoloom/plunder:latest
+    container_name: plunder
+    environment:
+      BASE_URL: http://192.168.1.10:8080
+      TOKEN: your-random-secret
+      UPSTREAM_ADDONS: https://your-torrent-addon/manifest.json
+    ports:
+      - 8080:8080
+      - 42069:42069/tcp
+      - 42069:42069/udp
+    volumes:
+      - plunder-data:/data
+    restart: unless-stopped
+
+volumes:
+  plunder-data:
 ```
-
-Forward port `42069` (TCP and UDP) on your router for faster starts.
 
 </details>
 
-On Windows PowerShell, type `curl.exe` instead of `curl`. To update later: `docker compose pull && docker compose up -d`
-(add `-f` and the file name if you used one).
+To update: `docker compose pull plunder && docker compose up -d plunder`.
 
 ### Install the addon
 
 Plunder logs its install URL at startup: `BASE_URL/TOKEN/manifest.json`. Keep it private.
 
-- **Tortuga:** Settings → Addons → Install addon, and add a catalog addon such as
-  `https://v3-cinemeta.strem.io/manifest.json`
+- **Tortuga:** Settings → Addons → Install addon → paste the URL
 - **Stremio:** paste the URL in the Addons search box
 
 Then remove the original torrent addon, or every stream shows up twice. To watch away from home, put Plunder behind an
@@ -118,7 +178,8 @@ HTTPS reverse proxy or Tailscale and set `BASE_URL` to that address.
 
 ## Configuration
 
-Everything is set in `.env`. The defaults suit most setups.
+All settings are environment variables. The defaults suit most setups. Prefer an env file? Use
+[`docker-compose.yml`](docker-compose.yml) with [`.env.example`](.env.example), or the files in [`examples/`](examples).
 
 <details>
 <summary>All settings</summary>
@@ -138,9 +199,9 @@ Everything is set in `.env`. The defaults suit most setups.
 | `PASSTHROUGH_HTTP` | `true` | Return upstream HTTP streams unchanged |
 | `UPLOAD` | `true` | Upload to peers; off also turns seeding off |
 | `TORRENT_PORT` | `42069` | BitTorrent port when not using gluetun's forwarded port |
-| `GLUETUN_API_KEY` | | Use gluetun's forwarded port (see Quick start) |
-| `GLUETUN_CONTAINER` | `gluetun` | The gluetun container to join |
-| `PLUNDER_PORT` | `8080` | The port Plunder is reached on |
+| `GLUETUN_CONTROL_URL` | | gluetun's control server, `http://127.0.0.1:8000`; turns on port forwarding |
+| `GLUETUN_API_KEY` | | API key for gluetun's control server |
+| `LISTEN_ADDR` | `:8080` | Plunder's HTTP address inside the container |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 
 </details>
