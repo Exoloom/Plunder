@@ -90,7 +90,7 @@ func Load() (*Config, error) {
 	c.TorrentPort = parseField(&errs, "TORRENT_PORT", "42069", strconv.Atoi)
 	c.Upload = parseField(&errs, "UPLOAD", "true", strconv.ParseBool)
 	c.PassthroughHTTP = parseField(&errs, "PASSTHROUGH_HTTP", "true", strconv.ParseBool)
-	c.SeedRatio = parseField(&errs, "SEED_RATIO", "1.0", func(s string) (float64, error) { return strconv.ParseFloat(s, 64) })
+	c.SeedRatio = parseField(&errs, "SEED_RATIO", "1.5", func(s string) (float64, error) { return strconv.ParseFloat(s, 64) })
 	c.SeedTime = parseField(&errs, "SEED_TIME", "24h", time.ParseDuration)
 
 	if c.TorrentPort < 0 || c.TorrentPort > 65535 {

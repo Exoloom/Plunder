@@ -25,7 +25,7 @@ flowchart LR
 - **Seek anywhere**: downloads only what the player asks for, with full HTTP Range support
 - **Behind your VPN**: joins your existing [gluetun](https://github.com/qdm12/gluetun) container and uses its
   forwarded port
-- **A good peer**: uploads while you watch and keeps seeding afterwards, until ratio 1.0 or 24 hours
+- **A good peer**: uploads while you watch and keeps seeding afterwards, until ratio 1.5 or 24 hours
 - **A cache, not a library**: torrent data stays within `CACHE_SIZE` and is cleared on restart
 - **Works with your addons**: Torrentio, MediaFusion, Comet, Knightcrawler or any addon returning torrents; debrid
   and other HTTP streams pass through unchanged
@@ -190,7 +190,7 @@ All settings are environment variables. The defaults suit most setups. Prefer an
 | `TOKEN` | *required* | Secret path segment, 16+ characters |
 | `UPSTREAM_ADDONS` | *required* | Comma-separated addon manifest URLs |
 | `CACHE_SIZE` | `20GB` | Disk space for torrent data; should exceed your largest file |
-| `SEED_RATIO` | `1.0` | Seed after playback until uploaded = ratio × downloaded; `0` turns it off |
+| `SEED_RATIO` | `1.5` | Seed after playback until uploaded = ratio × downloaded; `0` turns it off |
 | `SEED_TIME` | `24h` | Stop seeding this long after the last stream closed |
 | `IDLE_TIMEOUT` | `30m` | Keep a torrent at least this long after playback, for quick resuming |
 | `READAHEAD` | `auto` | Data fetched ahead of playback; `auto` grows from 32 MB to about a minute of video |

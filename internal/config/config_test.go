@@ -42,7 +42,7 @@ func TestLoadValidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.BaseURL != "http://192.168.1.10:8080" || len(c.Upstreams) != 2 || c.CacheSize != 20<<30 || c.Readahead != 0 ||
-		c.SeedRatio != 1 || c.SeedTime != 24*time.Hour {
+		c.SeedRatio != 1.5 || c.SeedTime != 24*time.Hour {
 		t.Errorf("unexpected config: %+v", c)
 	}
 
