@@ -93,14 +93,14 @@ func New(opts Options) (*Engine, error) {
 		return nil, fmt.Errorf("creating %s: %w", dir, err)
 	}
 
-	st := storage.NewFileOpts(storage.NewFileClientOpts{
+	st := plainReadStorage{storage.NewFileOpts(storage.NewFileClientOpts{
 		ClientBaseDir: dir,
 		// One directory per infohash, so eviction can delete exactly one torrent's data.
 		TorrentDirMaker: func(base string, _ *metainfo.Info, ih metainfo.Hash) string {
 			return filepath.Join(base, ih.HexString())
 		},
 		PieceCompletion: storage.NewMapPieceCompletion(),
-	})
+	})}
 
 	cfg := torrent.NewDefaultClientConfig()
 	cfg.DataDir = dir
