@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -39,18 +40,39 @@ var defaultTrackers = []string{
 // Torrents that never got metadata are dropped sooner than ones that played.
 const noInfoIdleTimeout = 2 * time.Minute
 
-// Peer dialing, raised from the library defaults (10 dials/s, 25 half-open per torrent, 100 in
-// total, 20s timeout) so playback finds good peers within a second or two. Peer lists are full of
-// stale addresses: with the defaults, dials waiting on the rate limit or on dead peers hold every
-// half-open slot while live peers further down the list wait their turn. Kept moderate so bursts
-// through gluetun and home routers stay well under their connection-tracking limits.
+// Peer dialing, tuned from the library defaults (10 dials/s, 25 half-open / 50 established per
+// torrent, 100 total half-open, 20s nominal / 3s min dial timeout, 4s handshake timeout) so
+// playback finds live seeders within a second or two. Peer lists are full of stale addresses:
+// anacrolix/torrent only shortens NominalDialTimeout once pending peers outnumber half-open
+// slots, so a high nominal timeout locks the first tracker wave for its full duration even after
+// hundreds more peers arrive milliseconds later; MinDialTimeout floors the timeout even when the
+// queue is deep; and maxHalfOpen is bounded by (EstablishedConnsPerTorrent - active) +
+// max(5, extraIncoming). HandshakesTimeout applies to both inbound and outbound connections. Dial
+// rate and half-open limits stay moderate so bursts through gluetun and home routers remain well
+// under their connection-tracking limits.
 const (
-	dialsPerSecond          = 50
-	halfOpenConnsPerTorrent = 60
-	totalHalfOpenConns      = 200
-	// Dial timeout when few peers are queued; the library shortens it as the queue grows, down to
-	// its 3s minimum. Live peers answer well within this, even through a VPN.
-	nominalDialTimeout = 8 * time.Second
+	dialsPerSecond             = 50
+	halfOpenConnsPerTorrent    = 60
+	establishedConnsPerTorrent = 80
+	totalHalfOpenConns         = 200
+	nominalDialTimeout         = 3 * time.Second
+	minDialTimeout             = 1500 * time.Millisecond
+	handshakesTimeout          = 2500 * time.Millisecond
+)
+
+// Video players (mpv, ffmpeg, AVPlayer) probe the tail of MP4/MKV/AVI/WMV files for their index
+// (moov atom, Cues, idx1) right after reading the header. Prefetching this many trailing bytes
+// lets the tail download in parallel with the initial header read. Bounded per torrent at half of
+// anacrolix/torrent's 64 MiB MaxUnverifiedBytes request-order budget so large pieces or
+// multi-file probes on a torrent cannot saturate it and starve readahead.
+const (
+	videoTailPrefetchBytes = 1 << 20
+	maxTailPrefetchBytes   = 16 << 20
+	maxPrefetchBytes       = 32 << 20
+	// Age threshold after which the 30s sweep cancels a prefetched piece's PiecePriorityNext
+	// (typically observed at age 30-60s). Long enough to span HEAD->GET and head->EOF probes
+	// without leaking background downloads.
+	prefetchTTL = 30 * time.Second
 )
 
 type Options struct {
@@ -72,14 +94,81 @@ type Engine struct {
 	cl      *torrent.Client
 	storage storage.ClientImplCloser
 
-	mu      sync.Mutex
-	entries map[metainfo.Hash]*entry
+	mu sync.Mutex
+	// One entry per live *torrent.Torrent, indexed by every requested/canonical hash alias (byHash)
+	// and by canonical post-metadata hash (byCanon) so concurrent cold acquisitions of a hybrid
+	// torrent under v1 and truncated-v2 hashes merge onto one owner before opening shared storage.
+	entries map[*torrent.Torrent]*entry
+	byHash  map[metainfo.Hash]*entry
+	byCanon map[metainfo.Hash]*entry
 }
 
 type entry struct {
-	t        *torrent.Torrent
-	readers  int
-	lastUsed time.Time
+	t           *torrent.Torrent
+	initialHash metainfo.Hash
+	hasCanon    bool
+	canon       metainfo.Hash
+	aliases     []metainfo.Hash // every hash registered in byHash for this entry
+	readers     int
+	lastUsed    time.Time
+	prefetch    prefetchTracker
+
+	// When concurrent cold acquisitions of a hybrid torrent (v1 + truncated v2) collide, all
+	// colliding cold entries are replaced by one fresh canonical entry before storage opens;
+	// merged is closed to wake waiters and mergedInto redirects them (and their release funcs).
+	merged     chan struct{}
+	mergedInto *entry
+	mergeErr   error
+
+	// Storage is opened lazily after GotInfo + canonical deduplication so two cold hybrid
+	// instances can never open the same canonical storage directory.
+	deferStorage  bool
+	openMu        sync.Mutex
+	openedStorage bool
+}
+
+func (en *entry) target() *entry {
+	for en.mergedInto != nil {
+		en = en.mergedInto
+	}
+	return en
+}
+
+func (en *entry) ensureStorage(e *Engine) error {
+	en.openMu.Lock()
+	defer en.openMu.Unlock()
+	if !en.deferStorage || en.openedStorage {
+		return nil
+	}
+	if err := en.t.OpenStorage(context.Background(), nil); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	en.openedStorage = true
+	e.mu.Unlock()
+	return nil
+}
+
+func (en *entry) addAlias(ih metainfo.Hash) bool {
+	if slices.Contains(en.aliases, ih) {
+		return false
+	}
+	en.aliases = append(en.aliases, ih)
+	return true
+}
+
+// canonicalHash returns the torrent's canonical hash if metadata has arrived (via GotInfo's
+// happens-before channel close), otherwise the hash it was originally added under.
+func (en *entry) canonicalHash() (metainfo.Hash, bool) {
+	if en.hasCanon {
+		return en.canon, true
+	}
+	select {
+	case <-en.t.GotInfo():
+		return en.t.InfoHash(), true
+	default:
+		return en.initialHash, false
+	}
 }
 
 func New(opts Options) (*Engine, error) {
@@ -112,8 +201,11 @@ func New(opts Options) (*Engine, error) {
 	cfg.NoDefaultPortForwarding = true
 	cfg.DialRateLimiter = rate.NewLimiter(dialsPerSecond, dialsPerSecond)
 	cfg.HalfOpenConnsPerTorrent = halfOpenConnsPerTorrent
+	cfg.EstablishedConnsPerTorrent = establishedConnsPerTorrent
 	cfg.TotalHalfOpenConns = totalHalfOpenConns
 	cfg.NominalDialTimeout = nominalDialTimeout
+	cfg.MinDialTimeout = minDialTimeout
+	cfg.HandshakesTimeout = handshakesTimeout
 	// The library is chatty below warn level; only let that through when debugging.
 	libHandler := opts.Logger.Handler()
 	if !opts.Logger.Enabled(context.Background(), slog.LevelDebug) {
@@ -132,7 +224,9 @@ func New(opts Options) (*Engine, error) {
 		log:     opts.Logger,
 		cl:      cl,
 		storage: st,
-		entries: map[metainfo.Hash]*entry{},
+		entries: map[*torrent.Torrent]*entry{},
+		byHash:  map[metainfo.Hash]*entry{},
+		byCanon: map[metainfo.Hash]*entry{},
 	}, nil
 }
 
@@ -142,38 +236,54 @@ func (e *Engine) Acquire(ctx context.Context, ih metainfo.Hash, trackers []strin
 	tiers := [][]string{append(slices.Clone(trackers), defaultTrackers...)}
 
 	e.mu.Lock()
-	en, ok := e.entries[ih]
+	en, ok := e.byHash[ih]
 	if ok {
 		en.t.AddTrackers(tiers)
 	} else {
-		t, _, err := e.cl.AddTorrentSpec(&torrent.TorrentSpec{
-			AddTorrentOpts: torrent.AddTorrentOpts{InfoHash: ih},
-			Trackers:       tiers,
+		t, added, err := e.cl.AddTorrentSpec(&torrent.TorrentSpec{
+			AddTorrentOpts: torrent.AddTorrentOpts{
+				InfoHash:         ih,
+				DeferStorageOpen: true,
+			},
+			Trackers: tiers,
 		})
 		if err != nil {
 			e.mu.Unlock()
 			return nil, nil, fmt.Errorf("adding torrent: %w", err)
 		}
-		en = &entry{t: t}
-		e.entries[ih] = en
-		e.log.Info("torrent added", "infohash", ih.HexString())
+		if existing, exists := e.entries[t]; exists {
+			en = existing
+		} else {
+			en = &entry{
+				t:            t,
+				initialHash:  ih,
+				merged:       make(chan struct{}),
+				deferStorage: added,
+			}
+			e.entries[t] = en
+			e.log.Info("torrent added", "infohash", ih.HexString())
+		}
+		e.registerAliasLocked(en, ih)
 	}
 	en.readers++
 	en.lastUsed = time.Now()
+	mergedC := en.merged
+	gotInfoC := en.t.GotInfo()
 	e.mu.Unlock()
 
 	release = sync.OnceFunc(func() {
 		e.mu.Lock()
-		en.readers--
-		en.lastUsed = time.Now()
+		cur := en.target()
+		cur.readers--
+		cur.lastUsed = time.Now()
 		e.mu.Unlock()
 	})
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case <-en.t.GotInfo():
-		return en.t, release, nil
+	case <-gotInfoC:
+	case <-mergedC:
 	case <-ctx.Done():
 		release()
 		return nil, nil, ctx.Err()
@@ -181,6 +291,171 @@ func (e *Engine) Acquire(ctx context.Context, ih metainfo.Hash, trackers []strin
 		release()
 		return nil, nil, ErrMetadataTimeout
 	}
+
+	e.mu.Lock()
+	winner, err := e.resolveCanonicalLocked(en)
+	e.mu.Unlock()
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	if err := winner.ensureStorage(e); err != nil {
+		release()
+		return nil, nil, fmt.Errorf("opening torrent storage: %w", err)
+	}
+	return winner.t, release, nil
+}
+
+// resolveCanonicalLocked finalizes canonical hash registration for en once metadata has arrived
+// (or returns the already-merged target if another cold alias merged en first). If concurrent
+// cold acquisitions of a hybrid torrent created two *torrent.Torrent instances (v1 and truncated
+// v2), both are dropped before opening storage and replaced by one fresh *torrent.Torrent with
+// the metadata and merged trackers so anacrolix's internal hash registry stays intact for both
+// hashes.
+func (e *Engine) resolveCanonicalLocked(en *entry) (*entry, error) {
+	if en.mergeErr != nil {
+		return nil, en.mergeErr
+	}
+	if en.mergedInto != nil {
+		return en.target(), nil
+	}
+	if en.hasCanon {
+		return en, nil
+	}
+
+	canon := en.t.InfoHash()
+	mi := en.t.Metainfo()
+	hashes := shortInfoHashes(canon, en.t.Info(), mi.InfoBytes)
+
+	// Find any other live entries claiming any short hash of this torrent.
+	colliding := []*entry{en}
+	seen := map[*entry]bool{en: true}
+	addCollider := func(other *entry) {
+		if other != nil && !seen[other] {
+			seen[other] = true
+			colliding = append(colliding, other)
+		}
+	}
+	addCollider(e.byCanon[canon])
+	for _, h := range hashes {
+		addCollider(e.byHash[h])
+	}
+
+	allRouted := true
+	for _, h := range hashes {
+		if cur, ok := e.cl.Torrent(h); !ok || cur != en.t {
+			allRouted = false
+			break
+		}
+	}
+
+	if len(colliding) == 1 && allRouted {
+		en.hasCanon = true
+		en.canon = canon
+		e.byCanon[canon] = en
+		for _, h := range hashes {
+			e.registerAliasLocked(en, h)
+		}
+		return en, nil
+	}
+
+	// Merge colliding cold entries (or replace an entry whose client route was erased by a prior
+	// idle duplicate's Drop) into one fresh canonical *torrent.Torrent so anacrolix's
+	// torrentsByShortHash resolves every short hash to the winner.
+	var mergedTrackers [][]string
+	var totalReaders int
+	var latestUsed time.Time
+	for _, c := range colliding {
+		mergedTrackers = append(mergedTrackers, c.t.Metainfo().AnnounceList...)
+		totalReaders += c.readers
+		if c.lastUsed.After(latestUsed) {
+			latestUsed = c.lastUsed
+		}
+		delete(e.entries, c.t)
+		if c.hasCanon && e.byCanon[c.canon] == c {
+			delete(e.byCanon, c.canon)
+		}
+		for _, h := range c.aliases {
+			if e.byHash[h] == c {
+				delete(e.byHash, h)
+			}
+		}
+		c.t.Drop()
+	}
+
+	fresh, _, err := e.cl.AddTorrentSpec(&torrent.TorrentSpec{
+		AddTorrentOpts: torrent.AddTorrentOpts{
+			InfoHash:         canon,
+			InfoBytes:        mi.InfoBytes,
+			DeferStorageOpen: true,
+		},
+		PieceLayers: mi.PieceLayers,
+		Trackers:    mergedTrackers,
+	})
+	if err != nil {
+		mergeErr := fmt.Errorf("merging hybrid torrent: %w", err)
+		for _, c := range colliding {
+			c.mergeErr = mergeErr
+			if c.merged != nil {
+				close(c.merged)
+			}
+		}
+		return nil, mergeErr
+	}
+	winner := &entry{
+		t:            fresh,
+		initialHash:  canon,
+		hasCanon:     true,
+		canon:        canon,
+		readers:      totalReaders,
+		lastUsed:     latestUsed,
+		merged:       make(chan struct{}),
+		deferStorage: true,
+	}
+	e.entries[fresh] = winner
+	e.byCanon[canon] = winner
+	for _, h := range hashes {
+		e.registerAliasLocked(winner, h)
+	}
+	for _, c := range colliding {
+		for _, h := range c.aliases {
+			e.registerAliasLocked(winner, h)
+		}
+		c.readers = 0
+		c.mergedInto = winner
+		if c.merged != nil {
+			close(c.merged)
+		}
+	}
+	return winner, nil
+}
+
+// shortInfoHashes returns the 20-byte routing hashes for a torrent whose metadata is available
+// (v1 hash and/or truncated v2 hash for hybrid torrents).
+func shortInfoHashes(canon metainfo.Hash, info *metainfo.Info, infoBytes []byte) []metainfo.Hash {
+	hashes := []metainfo.Hash{canon}
+	if info == nil || len(infoBytes) == 0 {
+		return hashes
+	}
+	if info.HasV1() {
+		if v1 := metainfo.HashBytes(infoBytes); !slices.Contains(hashes, v1) {
+			hashes = append(hashes, v1)
+		}
+	}
+	if info.HasV2() {
+		sum := sha256.Sum256(infoBytes)
+		var v2Short metainfo.Hash
+		copy(v2Short[:], sum[:20])
+		if !slices.Contains(hashes, v2Short) {
+			hashes = append(hashes, v2Short)
+		}
+	}
+	return hashes
+}
+
+func (e *Engine) registerAliasLocked(en *entry, ih metainfo.Hash) {
+	en.addAlias(ih)
+	e.byHash[ih] = en
 }
 
 // PickFile chooses the file to stream: by index when given (idx >= 0), else by the filename hint,
@@ -219,7 +494,179 @@ var videoExts = map[string]bool{
 	".ts": true, ".m2ts": true, ".mts": true, ".wmv": true, ".flv": true, ".mpg": true, ".mpeg": true,
 }
 
+var trailingIndexExts = map[string]bool{
+	".mp4": true, ".m4v": true, ".mov": true, ".mkv": true, ".webm": true, ".avi": true, ".wmv": true,
+}
+
 func IsVideo(name string) bool { return videoExts[strings.ToLower(path.Ext(name))] }
+
+func hasTrailingIndex(name string) bool { return trailingIndexExts[strings.ToLower(path.Ext(name))] }
+
+type pieceRange struct{ begin, end int }
+
+// prefetchPieceRanges chooses the head and tail piece ranges [begin, end) to prioritize for a
+// video file within maxPrefetchBytes (and maxTailPrefetchBytes for the tail). Head is prioritized
+// for all video files; tail is only prioritized for containers that carry a trailing index.
+func prefetchPieceRanges(name string, offset, length, pieceLen int64) (head, tail pieceRange) {
+	if !IsVideo(name) || length <= 0 || pieceLen <= 0 {
+		return pieceRange{}, pieceRange{}
+	}
+	var used int64
+	firstPiece := int(offset / pieceLen)
+	if pieceLen <= maxPrefetchBytes {
+		head = pieceRange{begin: firstPiece, end: firstPiece + 1}
+		used = pieceLen
+	}
+	if !hasTrailingIndex(name) {
+		return head, pieceRange{}
+	}
+	lastByte := offset + length - 1
+	tailStart := max(offset, lastByte-videoTailPrefetchBytes+1)
+	tailFirst := int(tailStart / pieceLen)
+	tailLast := int(lastByte / pieceLen)
+	if head.end > head.begin && tailFirst < head.end {
+		tailFirst = head.end
+	}
+	if tailFirst > tailLast {
+		return head, pieceRange{}
+	}
+	tailBytes := int64(tailLast-tailFirst+1) * pieceLen
+	if tailBytes <= maxTailPrefetchBytes && used+tailBytes <= maxPrefetchBytes {
+		tail = pieceRange{begin: tailFirst, end: tailLast + 1}
+	}
+	return head, tail
+}
+
+type pieceOps interface {
+	isComplete(piece int) bool
+	raiseNext(piece int)
+	cancel(piece int)
+}
+
+type torrentPieceOps struct{ t *torrent.Torrent }
+
+func (o torrentPieceOps) isComplete(pi int) bool { return o.t.Piece(pi).State().Complete }
+func (o torrentPieceOps) raiseNext(pi int)       { o.t.Piece(pi).SetPriority(torrent.PiecePriorityNext) }
+func (o torrentPieceOps) cancel(pi int)          { o.t.CancelPieces(pi, pi+1) }
+
+// prefetchTracker owns the union of pieces raised by PrefetchVideo for one torrent, enforcing the
+// per-torrent maxPrefetchBytes cap and expiring stale pieces independently of active readers.
+type prefetchTracker struct {
+	pieces map[int]time.Time
+}
+
+func (pt *prefetchTracker) prune(now time.Time, ops pieceOps) {
+	for pi, ts := range pt.pieces {
+		if ops.isComplete(pi) || now.Sub(ts) >= prefetchTTL {
+			// Clear the explicit prefetch priority even for completed pieces so an invalidated
+			// completion can never resume downloading outside the cap and TTL.
+			ops.cancel(pi)
+			delete(pt.pieces, pi)
+		}
+	}
+}
+
+func (pt *prefetchTracker) apply(now time.Time, pieceLen int64, head, tail pieceRange, ops pieceOps) {
+	if pieceLen <= 0 {
+		return
+	}
+	pt.prune(now, ops)
+	maxPieces := int(maxPrefetchBytes / pieceLen)
+	if maxPieces <= 0 {
+		return
+	}
+
+	desired := make([]int, 0, (head.end-head.begin)+(tail.end-tail.begin))
+	desiredSet := make(map[int]bool, cap(desired))
+	addRange := func(r pieceRange) {
+		for pi := r.begin; pi < r.end; pi++ {
+			if desiredSet[pi] || ops.isComplete(pi) {
+				continue
+			}
+			desiredSet[pi] = true
+			desired = append(desired, pi)
+		}
+	}
+	addRange(head)
+	addRange(tail)
+	if len(desired) == 0 {
+		return
+	}
+
+	var toAdd []int
+	for _, pi := range desired {
+		if _, ok := pt.pieces[pi]; ok {
+			pt.pieces[pi] = now
+		} else {
+			toAdd = append(toAdd, pi)
+		}
+	}
+	if len(toAdd) == 0 {
+		return
+	}
+
+	if excess := len(pt.pieces) + len(toAdd) - maxPieces; excess > 0 {
+		type aged struct {
+			pi int
+			ts time.Time
+		}
+		var evictable []aged
+		for pi, ts := range pt.pieces {
+			if !desiredSet[pi] {
+				evictable = append(evictable, aged{pi, ts})
+			}
+		}
+		slices.SortFunc(evictable, func(a, b aged) int {
+			if c := a.ts.Compare(b.ts); c != 0 {
+				return c
+			}
+			return a.pi - b.pi
+		})
+		for i := 0; i < min(excess, len(evictable)); i++ {
+			ops.cancel(evictable[i].pi)
+			delete(pt.pieces, evictable[i].pi)
+		}
+	}
+
+	room := max(0, maxPieces-len(pt.pieces))
+	if len(toAdd) > room {
+		toAdd = toAdd[:room]
+	}
+	if len(toAdd) == 0 {
+		return
+	}
+	if pt.pieces == nil {
+		pt.pieces = make(map[int]time.Time, len(toAdd))
+	}
+	for _, pi := range toAdd {
+		ops.raiseNext(pi)
+		pt.pieces[pi] = now
+	}
+}
+
+// PrefetchVideo prioritizes the file's first piece (and, for containers with a trailing index,
+// the last ~1 MiB) at PiecePriorityNext: below the active reader's PiecePriorityNow and above
+// PiecePriorityReadahead, so MP4 moov atoms and MKV Cues download in parallel with the initial
+// header probe. Until those pieces complete, this also keeps needData true across a HEAD->GET
+// gap before any piece has finished, so peer dialing does not pause. Outstanding prefetch pieces
+// are capped at maxPrefetchBytes per torrent and expire after prefetchTTL during sweep.
+func (e *Engine) PrefetchVideo(t *torrent.Torrent, f *torrent.File) {
+	info := t.Info()
+	if info == nil {
+		return
+	}
+	head, tail := prefetchPieceRanges(f.DisplayPath(), f.Offset(), f.Length(), info.PieceLength)
+	if head.begin >= head.end && tail.begin >= tail.end {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	en, ok := e.entries[t]
+	if !ok {
+		return
+	}
+	en.prefetch.apply(time.Now(), info.PieceLength, head, tail, torrentPieceOps{t})
+}
 
 // Run evicts idle torrents until ctx is cancelled.
 func (e *Engine) Run(ctx context.Context) {
@@ -240,13 +687,15 @@ func (e *Engine) sweep(now time.Time) {
 	defer e.mu.Unlock()
 
 	type candidate struct {
-		ih   metainfo.Hash
 		en   *entry
 		size int64
 	}
 	var idle []candidate
 	var total int64
-	for ih, en := range e.entries {
+	for _, en := range e.entries {
+		if len(en.prefetch.pieces) > 0 && en.t.Info() != nil {
+			en.prefetch.prune(now, torrentPieceOps{en.t})
+		}
 		size := en.t.BytesCompleted()
 		total += size
 		if en.readers > 0 {
@@ -256,11 +705,11 @@ func (e *Engine) sweep(now time.Time) {
 		reason := e.opts.evictReason(now.Sub(en.lastUsed), en.t.Info() != nil,
 			st.BytesWrittenData.Int64(), st.BytesReadUsefulData.Int64())
 		if reason != "" {
-			e.evictLocked(ih, en, reason)
+			e.evictLocked(en, reason)
 			total -= size
 			continue
 		}
-		idle = append(idle, candidate{ih, en, size})
+		idle = append(idle, candidate{en, size})
 	}
 
 	if total <= e.opts.CacheSize {
@@ -271,7 +720,7 @@ func (e *Engine) sweep(now time.Time) {
 		if total <= e.opts.CacheSize {
 			return
 		}
-		e.evictLocked(c.ih, c.en, "cache full")
+		e.evictLocked(c.en, "cache full")
 		total -= c.size
 	}
 	e.log.Warn("cache size exceeded by torrents that are still streaming; raise CACHE_SIZE if this persists",
@@ -303,13 +752,25 @@ func (o Options) evictReason(idleFor time.Duration, hasInfo bool, uploaded, down
 
 // evictLocked drops a torrent and deletes its data. Done under the lock so a concurrent Acquire
 // can't re-add the same torrent while its files are being removed.
-func (e *Engine) evictLocked(ih metainfo.Hash, en *entry, reason string) {
-	delete(e.entries, ih)
-	en.t.Drop()
-	if err := os.RemoveAll(filepath.Join(e.dir, ih.HexString())); err != nil {
-		e.log.Warn("removing torrent data", "infohash", ih.HexString(), "err", err)
+func (e *Engine) evictLocked(en *entry, reason string) {
+	delete(e.entries, en.t)
+	if en.hasCanon && e.byCanon[en.canon] == en {
+		delete(e.byCanon, en.canon)
 	}
-	e.log.Info("torrent evicted", "infohash", ih.HexString(), "reason", reason)
+	for _, ih := range en.aliases {
+		if e.byHash[ih] == en {
+			delete(e.byHash, ih)
+		}
+	}
+	en.t.Drop()
+	// Drop() stops metadata processing, so reading canonicalHash() afterwards is race-free.
+	logHash, _ := en.canonicalHash()
+	if en.openedStorage && en.hasCanon {
+		if err := os.RemoveAll(filepath.Join(e.dir, en.canon.HexString())); err != nil {
+			e.log.Warn("removing torrent data", "infohash", en.canon.HexString(), "err", err)
+		}
+	}
+	e.log.Info("torrent evicted", "infohash", logHash.HexString(), "reason", reason)
 }
 
 type TorrentStatus struct {
@@ -330,12 +791,13 @@ func (e *Engine) Status() []TorrentStatus {
 	defer e.mu.Unlock()
 	out := make([]TorrentStatus, 0, len(e.entries))
 	now := time.Now()
-	for ih, en := range e.entries {
+	for _, en := range e.entries {
+		ih, hasInfo := en.canonicalHash()
 		s := TorrentStatus{InfoHash: ih.HexString(), ActiveStreams: en.readers}
 		if en.readers == 0 {
 			s.IdleSeconds = int64(now.Sub(en.lastUsed).Seconds())
 		}
-		if en.t.Info() != nil {
+		if hasInfo {
 			s.Name = en.t.Name()
 			s.Size = en.t.Length()
 			s.BytesCompleted = en.t.BytesCompleted()
