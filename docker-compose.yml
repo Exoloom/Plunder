@@ -1,5 +1,5 @@
 # Plunder behind your existing gluetun container: all BitTorrent and upstream-addon traffic goes
-# through the VPN. Copy .env.example to .env, fill it in, then: docker compose up -d
+# through the VPN. Put .env next to this file, then: docker compose up -d
 #
 # Plunder joins gluetun's network, so it can't publish ports itself. Add Plunder's port to the
 # `ports:` of your gluetun container and recreate it:
@@ -7,13 +7,11 @@
 #   ports:
 #     - 8080:8080   # Plunder (PLUNDER_PORT)
 #
-# No gluetun yet? Use examples/docker-compose.gluetun.yml, which runs both.
+# No gluetun yet? Use docker-compose.gluetun.yml from the examples folder, which runs both.
 
 services:
   plunder:
-    build: .
-    # Or use a published image once available:
-    # image: ghcr.io/exoloom/plunder:latest
+    image: ghcr.io/exoloom/plunder:latest
     container_name: plunder
     network_mode: container:${GLUETUN_CONTAINER:-gluetun}
     environment:

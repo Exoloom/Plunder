@@ -1,11 +1,12 @@
-# Plunder without a VPN. Your IP address is visible to every peer in the swarm; prefer the
-# gluetun setup in ../docker-compose.yml.
+# Plunder without a VPN. Your IP address is visible to every peer in the swarm; prefer a gluetun
+# setup.
 #
-#   docker compose -f examples/docker-compose.no-vpn.yml --env-file .env up -d
+# Keep .env next to this file, then:
+#   docker compose -f docker-compose.no-vpn.yml up -d
 
 services:
   plunder:
-    build: ..
+    image: ghcr.io/exoloom/plunder:latest
     container_name: plunder
     environment:
       BASE_URL: ${BASE_URL:?set BASE_URL in .env}

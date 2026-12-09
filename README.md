@@ -32,12 +32,14 @@ flowchart LR
 
 ## Quick start
 
-Needs Docker with Compose. Fill in `.env` first:
+Needs Docker with Compose. Make a folder for Plunder and download its settings file:
 
 ```sh
-git clone https://github.com/Exoloom/Plunder.git && cd Plunder
-cp .env.example .env
+mkdir plunder && cd plunder
+curl -fsSL https://raw.githubusercontent.com/Exoloom/Plunder/main/.env.example -o .env
 ```
+
+Fill in `.env`:
 
 | Setting | What to put there |
 | --- | --- |
@@ -58,6 +60,7 @@ ports:
 ```
 
 ```sh
+curl -fsSLO https://raw.githubusercontent.com/Exoloom/Plunder/main/docker-compose.yml
 docker compose up -d
 ```
 
@@ -72,12 +75,15 @@ set `GLUETUN_API_KEY`. Skip this if another torrent client in that gluetun alrea
 <details>
 <summary><b>With a new gluetun</b></summary>
 
-Starts gluetun and Plunder together, set up for ProtonVPN over WireGuard with port forwarding. For other providers,
-edit `gluetun.env` following the [gluetun wiki](https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers).
+Starts gluetun and Plunder together, set up for ProtonVPN over WireGuard with port forwarding. Paste your WireGuard
+key into `gluetun.env`; for other providers, edit it following the
+[gluetun wiki](https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers).
 
 ```sh
-cp examples/gluetun.env.example examples/gluetun.env   # paste your WireGuard key
-docker compose -f examples/docker-compose.gluetun.yml --env-file .env up -d
+curl -fsSLO https://raw.githubusercontent.com/Exoloom/Plunder/main/examples/docker-compose.gluetun.yml
+curl -fsSLO https://raw.githubusercontent.com/Exoloom/Plunder/main/examples/gluetun-auth.toml
+curl -fsSL https://raw.githubusercontent.com/Exoloom/Plunder/main/examples/gluetun.env.example -o gluetun.env
+docker compose -f docker-compose.gluetun.yml up -d
 ```
 
 </details>
@@ -88,12 +94,16 @@ docker compose -f examples/docker-compose.gluetun.yml --env-file .env up -d
 Every peer in the swarm sees your IP address.
 
 ```sh
-docker compose -f examples/docker-compose.no-vpn.yml --env-file .env up -d
+curl -fsSLO https://raw.githubusercontent.com/Exoloom/Plunder/main/examples/docker-compose.no-vpn.yml
+docker compose -f docker-compose.no-vpn.yml up -d
 ```
 
 Forward port `42069` (TCP and UDP) on your router for faster starts.
 
 </details>
+
+On Windows PowerShell, type `curl.exe` instead of `curl`. To update later: `docker compose pull && docker compose up -d`
+(add `-f` and the file name if you used one).
 
 ### Install the addon
 
@@ -157,6 +167,7 @@ Open `BASE_URL` in a browser: it should say "Plunder is running". `BASE_URL/TOKE
 ```sh
 go test ./...
 docker run --rm -v "$PWD:/src" -w /src golang:1 go test ./...   # without Go installed
+docker build -t ghcr.io/exoloom/plunder:latest .                 # compose then runs your build
 ```
 
 Built on [anacrolix/torrent](https://github.com/anacrolix/torrent) and the

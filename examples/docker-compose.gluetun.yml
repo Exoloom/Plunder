@@ -1,8 +1,8 @@
 # Plunder plus a new gluetun container, for when you don't run gluetun yet. Already have one?
-# Use ../docker-compose.yml instead.
+# Use the docker-compose.yml in the repository root instead.
 #
-#   cp examples/gluetun.env.example examples/gluetun.env   # then fill in your VPN settings
-#   docker compose -f examples/docker-compose.gluetun.yml --env-file .env up -d
+# Keep .env, gluetun.env and gluetun-auth.toml next to this file, then:
+#   docker compose -f docker-compose.gluetun.yml up -d
 
 services:
   gluetun:
@@ -25,7 +25,7 @@ services:
     restart: unless-stopped
 
   plunder:
-    build: ..
+    image: ghcr.io/exoloom/plunder:latest
     container_name: plunder
     network_mode: service:gluetun
     depends_on:

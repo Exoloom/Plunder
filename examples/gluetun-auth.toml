@@ -1,4 +1,4 @@
-# gluetun control server auth for examples/docker-compose.gluetun.yml.
+# gluetun control server auth for docker-compose.gluetun.yml.
 # Plunder may read the forwarded port; every other route still requires authentication.
 # https://github.com/qdm12/gluetun-wiki/blob/main/setup/advanced/control-server.md
 
