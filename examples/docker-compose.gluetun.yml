@@ -1,0 +1,48 @@
+# Plunder plus a new gluetun container, for when you don't run gluetun yet. Already have one?
+# Use ../docker-compose.yml instead.
+#
+#   cp examples/gluetun.env.example examples/gluetun.env   # then fill in your VPN settings
+#   docker compose -f examples/docker-compose.gluetun.yml --env-file .env up -d
+
+services:
+  gluetun:
+    image: qmcgaw/gluetun:v3
+    container_name: gluetun
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    # VPN provider settings live in gluetun's own env file, so switching providers only means
+    # editing that file. See https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers
+    env_file: gluetun.env
+    volumes:
+      # Lets Plunder read the forwarded port (GET /v1/portforward) without an API key. The
+      # control server isn't published, so only containers in this network can reach it.
+      - ./gluetun-auth.toml:/gluetun/auth/config.toml:ro
+    ports:
+      # Plunder shares gluetun's network, so its HTTP port is published here.
+      - "${PLUNDER_PORT:-8080}:8080"
+    restart: unless-stopped
+
+  plunder:
+    build: ..
+    container_name: plunder
+    network_mode: service:gluetun
+    depends_on:
+      gluetun:
+        condition: service_healthy
+    environment:
+      BASE_URL: ${BASE_URL:?set BASE_URL in .env}
+      TOKEN: ${TOKEN:?set TOKEN in .env}
+      UPSTREAM_ADDONS: ${UPSTREAM_ADDONS:?set UPSTREAM_ADDONS in .env}
+      CACHE_SIZE: ${CACHE_SIZE:-20GB}
+      SEED_RATIO: ${SEED_RATIO:-}
+      SEED_TIME: ${SEED_TIME:-}
+      GLUETUN_CONTROL_URL: http://127.0.0.1:8000
+    volumes:
+      - plunder-data:/data
+    # Plunder exits when the forwarded port changes so it can rebind; this brings it back.
+    restart: unless-stopped
+
+volumes:
+  plunder-data:

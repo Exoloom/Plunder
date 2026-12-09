@@ -1,0 +1,7 @@
+.git
+.github
+.env
+*.md
+docker-compose*.yml
+examples
+data

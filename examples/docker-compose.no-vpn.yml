@@ -1,0 +1,28 @@
+# Plunder without a VPN. Your IP address is visible to every peer in the swarm; prefer the
+# gluetun setup in ../docker-compose.yml.
+#
+#   docker compose -f examples/docker-compose.no-vpn.yml --env-file .env up -d
+
+services:
+  plunder:
+    build: ..
+    container_name: plunder
+    environment:
+      BASE_URL: ${BASE_URL:?set BASE_URL in .env}
+      TOKEN: ${TOKEN:?set TOKEN in .env}
+      UPSTREAM_ADDONS: ${UPSTREAM_ADDONS:?set UPSTREAM_ADDONS in .env}
+      CACHE_SIZE: ${CACHE_SIZE:-20GB}
+      SEED_RATIO: ${SEED_RATIO:-}
+      SEED_TIME: ${SEED_TIME:-}
+      TORRENT_PORT: 42069
+    ports:
+      - "${PLUNDER_PORT:-8080}:8080"
+      # Forward this port on your router for incoming peer connections.
+      - "42069:42069/tcp"
+      - "42069:42069/udp"
+    volumes:
+      - plunder-data:/data
+    restart: unless-stopped
+
+volumes:
+  plunder-data:

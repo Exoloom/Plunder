@@ -1,0 +1,27 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+docker-compose.override.yml
+compose.override.yml
+examples/gluetun.env
+.claude/settings.local.json
+
+# Runtime data
+/data/
+
+# Build and test output
+/plunder
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+
+# Editors and OS files
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
