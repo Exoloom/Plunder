@@ -10,32 +10,30 @@ services:
     container_name: plunder
     environment:
       # How your devices reach Plunder: a LAN address, or your HTTPS reverse proxy. Not localhost.
-      BASE_URL: http://192.168.1.10:8080
+      - BASE_URL=http://192.168.1.10:8080
 
-      # Your secret. Sign in with it at BASE_URL/admin to see the dashboard and copy your own addon
-      # URL (that URL uses a token derived from this one, so sharing it never reveals this).
-      ADMIN_TOKEN: CHANGE ME # make it with: openssl rand -hex 16
+      # Your password for the dashboard at BASE_URL/admin. Make it with: openssl rand -hex 16
+      - ADMIN_TOKEN=<sign-in secret>
 
-      # Everyone else who can stream: one `name: token` line each, tokens from `openssl rand -hex 16`.
-      # Their addon URL is BASE_URL/<token>/manifest.json, also shown on the dashboard.
-      # Saving this file applies changes to people at once, without a restart.
-      USERS: |
-        # Alex: <random token>
+      # Who can stream, as name:token, comma separated. You're on it too. Make each token with
+      # openssl rand -hex 16. Someone's addon URL is BASE_URL/<their token>/manifest.json.
+      # Saving this file adds or removes people at once, without a restart.
+      - USERS=me:<your addon token>
 
       # Install URLs of the addons whose torrents Plunder serves, comma separated. Configure them
       # for torrents, without debrid.
-      UPSTREAM_ADDONS: https://your-torrent-addon/manifest.json
+      - UPSTREAM_ADDONS=https://your-torrent-addon/manifest.json
 
       # Disk space for torrent data. Should exceed the largest file you watch.
-      CACHE_SIZE: 20GB
+      - CACHE_SIZE=20GB
 
       # After you stop watching, Plunder keeps sharing what it downloaded until it has uploaded
       # SEED_RATIO times that, or for SEED_TIME, whichever comes first. SEED_RATIO: 0 stops sharing
       # when a torrent goes idle.
-      SEED_RATIO: 1.5
-      SEED_TIME: 24h
+      - SEED_RATIO=1.5
+      - SEED_TIME=24h
 
-      TORRENT_PORT: 42069
+      - TORRENT_PORT=42069
     ports:
       - "8080:8080"
       # Forward this port on your router for incoming peer connections.

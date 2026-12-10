@@ -51,9 +51,10 @@ services:
     container_name: plunder
     network_mode: service:gluetun # container:gluetun if gluetun is in another compose file
     environment:
-      BASE_URL: http://192.168.1.10:8080 # how your devices reach Plunder, not localhost
-      UPSTREAM_ADDONS: https://your-torrent-addon/manifest.json
-      ADMIN_TOKEN: <random token> # your secret, make it with: openssl rand -hex 16
+      - BASE_URL=http://192.168.1.10:8080 # how your devices reach Plunder, not localhost
+      - UPSTREAM_ADDONS=https://your-torrent-addon/manifest.json
+      - ADMIN_TOKEN=<sign-in secret> # your dashboard password
+      - USERS=me:<your addon token> # who can stream, as name:token
     volumes:
       - plunder-data:/data
       - .:/config:ro # lets changes to people apply when you save this file
@@ -67,9 +68,9 @@ volumes:
 docker compose up -d
 ```
 
-`UPSTREAM_ADDONS` takes the install URLs of the addons whose torrents Plunder serves (Torrentio, MediaFusion, Comet,
+Make the secret and each token with `openssl rand -hex 16`. `UPSTREAM_ADDONS` takes the install URLs of the addons whose torrents Plunder serves (Torrentio, MediaFusion, Comet,
 Knightcrawler, …), comma separated. Configure them **without** debrid. If 8080 is taken inside gluetun, for example by
-qBittorrent, add `LISTEN_ADDR: :8090` and publish that port instead. Everything else is optional: see
+qBittorrent, add `- LISTEN_ADDR=:8090` and publish that port instead. Everything else is optional: see
 [Configuration](#configuration).
 
 <details>
@@ -81,8 +82,8 @@ to `GET /v1/portforward` in gluetun's
 Plunder's `environment`:
 
 ```yaml
-      GLUETUN_CONTROL_URL: http://127.0.0.1:8000
-      GLUETUN_API_KEY: your-gluetun-api-key
+      - GLUETUN_CONTROL_URL=http://127.0.0.1:8000
+      - GLUETUN_API_KEY=your-gluetun-api-key
 ```
 
 Skip this if another torrent client in the same gluetun already uses the forwarded port.
@@ -123,11 +124,12 @@ services:
       gluetun:
         condition: service_healthy
     environment:
-      BASE_URL: http://192.168.1.10:8080
-      UPSTREAM_ADDONS: https://your-torrent-addon/manifest.json
-      ADMIN_TOKEN: <random token>
-      GLUETUN_CONTROL_URL: http://127.0.0.1:8000
-      GLUETUN_API_KEY: your-gluetun-api-key # the same value as in gluetun
+      - BASE_URL=http://192.168.1.10:8080
+      - UPSTREAM_ADDONS=https://your-torrent-addon/manifest.json
+      - ADMIN_TOKEN=<sign-in secret>
+      - USERS=me:<your addon token>
+      - GLUETUN_CONTROL_URL=http://127.0.0.1:8000
+      - GLUETUN_API_KEY=your-gluetun-api-key # the same value as in gluetun
     volumes:
       - plunder-data:/data
       - .:/config:ro
@@ -153,9 +155,10 @@ services:
     image: ghcr.io/exoloom/plunder:latest
     container_name: plunder
     environment:
-      BASE_URL: http://192.168.1.10:8080
-      UPSTREAM_ADDONS: https://your-torrent-addon/manifest.json
-      ADMIN_TOKEN: <random token>
+      - BASE_URL=http://192.168.1.10:8080
+      - UPSTREAM_ADDONS=https://your-torrent-addon/manifest.json
+      - ADMIN_TOKEN=<sign-in secret>
+      - USERS=me:<your addon token>
     ports:
       - 8080:8080
       - 42069:42069/tcp
@@ -175,8 +178,8 @@ To update: `docker compose pull plunder && docker compose up -d plunder`.
 
 ### Install the addon
 
-Open `BASE_URL/admin`, sign in with `ADMIN_TOKEN` and copy your addon URL. Plunder also logs it at startup. Keep it
-private.
+Your addon URL is `BASE_URL/<your addon token>/manifest.json`. The dashboard and the startup log show it too. Keep
+it private.
 
 - **Tortuga:** Settings → Addons → Install addon → paste the URL
 - **Stremio:** paste the URL in the Addons search box
@@ -186,14 +189,14 @@ HTTPS reverse proxy or Tailscale and set `BASE_URL` to that address.
 
 ## People
 
-`ADMIN_TOKEN` gives you your own addon URL. Everyone else is one line in `USERS`: a name and their own token, made
-with `openssl rand -hex 16`. Their addon URL is `BASE_URL/<their token>/manifest.json`, also on the dashboard.
+Everyone who can stream, you included, is in `USERS` as `name:token`, comma separated. Make each token with
+`openssl rand -hex 16`. Someone's addon URL is `BASE_URL/<their token>/manifest.json`, also on the dashboard.
 
 ```yaml
-      USERS: |
-        Alex: <random token>
-        Living room TV: <another random token>
+      - USERS=me:<your addon token>, Alex:<another token>, Living room TV:<another token>
 ```
+
+Write `name:token` without a space after the colon, or YAML reads it as something else.
 
 Save the file and the change applies within seconds, without a restart. That's what the `.:/config:ro` volume is
 for: Plunder reads its own `environment:` from the compose file. Without it, run `docker compose up -d`, which
@@ -204,16 +207,19 @@ nobody else is interrupted. If someone's URL gets shared, give them a new token:
 working.
 
 <details>
-<summary>Upgrading from 0.1</summary>
+<summary>Upgrading from 0.1 or 0.2</summary>
 
-Keep your `TOKEN`: it stays your addon URL, shown as `owner`, so nothing needs reinstalling. Add `USERS` for other
-people and a new `ADMIN_TOKEN` for the dashboard. While `TOKEN` is set, `ADMIN_TOKEN` only signs in.
+- **0.1:** keep your `TOKEN`: it stays your addon URL, shown as `owner`, so nothing needs reinstalling. Add others to
+  `USERS`.
+- **0.2:** `ADMIN_TOKEN` no longer comes with an addon URL of its own. Put yourself in `USERS` and reinstall with
+  that URL. `USERS` written as one `name: token` per line still works.
 
 </details>
 
 ## Dashboard
 
-Open `BASE_URL/admin` and sign in with `ADMIN_TOKEN`. The dashboard is read-only and refreshes on its own:
+Open `BASE_URL/admin` and sign in with `ADMIN_TOKEN`; leave it out to turn the dashboard off. The dashboard is
+read-only and refreshes on its own:
 
 - **Now playing**: who's watching what, how far in, and how fast it's coming in
 - **People**: when each person was last active, how much they've streamed, and their addon URL to copy. Someone seen
@@ -221,13 +227,13 @@ Open `BASE_URL/admin` and sign in with `ADMIN_TOKEN`. The dashboard is read-only
 - **Cache and torrents**: disk use against `CACHE_SIZE`, and each torrent's progress, peers and seed ratio
 - **Upstream addons**: whether each one loaded
 
-The admin token only ever goes into the sign-in form, never into a URL. Your own addon URL uses a token derived from it,
-so a leaked addon URL can stream but can't open the dashboard. Scripts can read the same data from
+The admin token only ever goes into the sign-in form, never into a URL, so a leaked addon URL can stream but can't
+open the dashboard. Scripts can read the same data from
 `BASE_URL/admin/status.json` with `Authorization: Bearer <ADMIN_TOKEN>`.
 
 ## Configuration
 
-All settings live in the `environment:` of the plunder service in your compose file. The defaults suit most setups.
+All settings live in the `environment:` of the plunder service in your compose file, one `- KEY=value` each. The defaults suit most setups.
 Ready-made files: [`docker-compose.yml`](docker-compose.yml) for an existing gluetun, and [`examples/`](examples).
 
 `USERS`, `ADMIN_TOKEN` and `TOKEN` apply as soon as you save. Anything else applies with `docker compose up -d`,
@@ -240,8 +246,8 @@ which restarts Plunder; the dashboard reminds you of saved settings still waitin
 | --- | --- | --- |
 | `BASE_URL` | *required* | URL your players use to reach Plunder |
 | `UPSTREAM_ADDONS` | *required* | Comma-separated addon manifest URLs |
-| `ADMIN_TOKEN` | *required* | Your secret, 16+ characters: signs in to the [dashboard](#dashboard) and gives you your own addon URL |
-| `USERS` | | Everyone else, one `name: token` line each; see [People](#people) |
+| `USERS` | *required* | Who can stream, `name:token` comma separated, you included; see [People](#people) |
+| `ADMIN_TOKEN` | | Your [dashboard](#dashboard) password, 16+ characters; without it there's no dashboard |
 | `CACHE_SIZE` | `20GB` | Disk space for torrent data; should exceed your largest file |
 | `SEED_RATIO` | `1.5` | Seed after playback until uploaded = ratio × downloaded; `0` turns it off |
 | `SEED_TIME` | `24h` | Stop seeding this long after the last stream closed |

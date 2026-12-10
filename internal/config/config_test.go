@@ -121,23 +121,20 @@ func TestUsers(t *testing.T) {
 		t.Errorf("legacy TOKEN: %v, %v", c, err)
 	}
 
-	// ADMIN_TOKEN alone is enough: the admin streams with a token derived from it, never with it.
+	// One line, comma separated, as in compose's `- USERS=...` list syntax.
+	c, err = Parse(env(map[string]string{"USERS": "me:" + a + ", Alex: " + b}))
+	if err != nil || !slices.Equal(c.Users, []User{{"me", a}, {"Alex", b}}) {
+		t.Errorf("comma separated: %v, %v", c, err)
+	}
+
+	// ADMIN_TOKEN only signs in: it never adds anyone.
 	const admin = "cccccccccccccccc"
-	c, err = Parse(env(map[string]string{"ADMIN_TOKEN": admin}))
-	if err != nil || len(c.Users) != 1 || c.Users[0].Name != AdminName {
-		t.Fatalf("ADMIN_TOKEN only: %v, %v", c, err)
-	}
-	if tok := c.Users[0].Token; tok == admin || strings.Contains(tok, admin) || checkToken(tok) != nil ||
-		tok != AdminStreamToken(admin) || tok == AdminStreamToken(admin+"x") {
-		t.Errorf("admin stream token %q must be valid, stable and unrelated to ADMIN_TOKEN", tok)
-	}
-	c, err = Parse(env(map[string]string{"ADMIN_TOKEN": admin, "USERS": "Alex: " + a}))
-	if err != nil || !slices.Equal(c.Users, []User{{AdminName, AdminStreamToken(admin)}, {"Alex", a}}) {
+	c, err = Parse(env(map[string]string{"ADMIN_TOKEN": admin, "USERS": "me:" + a}))
+	if err != nil || !slices.Equal(c.Users, []User{{"me", a}}) {
 		t.Errorf("ADMIN_TOKEN and USERS: %v, %v", c, err)
 	}
 
-	// With 0.1's TOKEN, that stays the owner's addon URL, USERS adds others and ADMIN_TOKEN only
-	// signs in.
+	// With 0.1's TOKEN, that stays the owner's addon URL and USERS adds others.
 	c, err = Parse(env(map[string]string{"TOKEN": a, "USERS": "Alex: " + b, "ADMIN_TOKEN": admin}))
 	if err != nil || !slices.Equal(c.Users, []User{{"owner", a}, {"Alex", b}}) {
 		t.Errorf("TOKEN, USERS and ADMIN_TOKEN: %v, %v", c, err)
@@ -146,7 +143,7 @@ func TestUsers(t *testing.T) {
 	bad := map[string]map[string]string{
 		"no users":          {},
 		"only comments":     {"USERS": "# Alex: <random token>"},
-		"admin name taken":  {"USERS": "Admin: " + a, "ADMIN_TOKEN": b},
+		"admin only":        {"ADMIN_TOKEN": b},
 		"owner taken":       {"TOKEN": a, "USERS": "Owner: " + b},
 		"TOKEN in USERS":    {"TOKEN": a, "USERS": "alex: " + a},
 		"no colon":          {"USERS": a},
@@ -160,6 +157,8 @@ func TestUsers(t *testing.T) {
 		"swapped":           {"USERS": a + ": alex"},
 		"short admin":       {"USERS": "alex: " + a, "ADMIN_TOKEN": "short"},
 		"user placeholder":  {"USERS": "me: <random token>"},
+		"tight placeholder": {"USERS": "me:<your-addon-token>"},
+		"same in one line":  {"USERS": "alex:" + a + ",sam:" + a},
 		"admin placeholder": {"USERS": "alex: " + a, "ADMIN_TOKEN": "<another random token>"},
 		"admin is a stream": {"USERS": "alex: " + a, "ADMIN_TOKEN": a},
 	}

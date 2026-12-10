@@ -68,12 +68,12 @@ services:
     image: ghcr.io/exoloom/plunder:latest
     environment:
       - ADMIN_TOKEN=cccccccccccccccc
-      - "USERS=Alex: aaaaaaaaaaaaaaaa"
+      - USERS=Alex:aaaaaaaaaaaaaaaa, Sam:bbbbbbbbbbbbbbbb
 `)
 	write(t, dir, "other.yml", "not: [valid") // other YAML in the folder doesn't matter
 	env, file, err := Read(dir)
 	if err != nil || file != "docker-compose.gluetun.yml" || env["ADMIN_TOKEN"] != "cccccccccccccccc" ||
-		env["USERS"] != "Alex: aaaaaaaaaaaaaaaa" {
+		env["USERS"] != "Alex:aaaaaaaaaaaaaaaa, Sam:bbbbbbbbbbbbbbbb" {
 		t.Errorf("Read = %v, %q, %v", env, file, err)
 	}
 }

@@ -3,9 +3,6 @@
 package config
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -113,17 +110,11 @@ func Parse(env map[string]string) (*Config, error) {
 		case len(c.AdminToken) < 16 || strings.ContainsAny(c.AdminToken, " \t\n"):
 			l.fail("ADMIN_TOKEN must be at least 16 characters, without spaces (e.g. `openssl rand -hex 16`)")
 		case slices.ContainsFunc(c.Users, func(u User) bool { return u.Token == c.AdminToken }):
-			l.fail("ADMIN_TOKEN must not be anyone's streaming token: it would end up in stream links")
-		case l.raw("TOKEN") != "":
-			// Upgraded from 0.1: TOKEN is already the owner's addon URL, so ADMIN_TOKEN only signs in.
-		case slices.ContainsFunc(c.Users, func(u User) bool { return strings.EqualFold(u.Name, AdminName) }):
-			l.fail("USERS: the name " + AdminName + " is taken by the admin's own addon URL, which comes with ADMIN_TOKEN")
-		default:
-			c.Users = append([]User{{Name: AdminName, Token: AdminStreamToken(c.AdminToken)}}, c.Users...)
+			l.fail("ADMIN_TOKEN must not be anyone's addon token: it would end up in stream links")
 		}
 	}
-	if len(c.Users) == 0 && l.raw("TOKEN") == "" {
-		l.fail("set ADMIN_TOKEN, USERS or both: nobody can stream yet (make tokens with `openssl rand -hex 16`)")
+	if len(c.Users) == 0 {
+		l.fail("USERS is empty: add yourself, e.g. USERS=me:<token> (make tokens with `openssl rand -hex 16`)")
 	}
 	if len(c.Upstreams) == 0 {
 		l.fail("UPSTREAM_ADDONS is required: one or more Stremio addon manifest URLs, comma separated")
@@ -183,7 +174,8 @@ func (l *loader) str(key, def string) string {
 
 func (l *loader) fail(msg string) { l.errs = append(l.errs, errors.New(msg)) }
 
-// users reads USERS: one `name: token` line per person, with blank lines and # comments allowed.
+// users reads USERS: `name:token` per person, separated by commas or new lines, with # comments
+// allowed on their own line.
 // Errors give line numbers and never a token, since they end up in logs.
 func (l *loader) users() []User {
 	block, legacy := l.raw("USERS"), l.raw("TOKEN")
@@ -199,15 +191,23 @@ func (l *loader) users() []User {
 			names["owner"], tokens[legacy] = true, true
 		}
 	}
-	for i, line := range strings.Split(block, "\n") {
+	var entries []string
+	for _, line := range strings.Split(block, "\n") {
+		if line = strings.TrimSpace(line); !strings.HasPrefix(line, "#") {
+			entries = append(entries, strings.Split(line, ",")...)
+		}
+	}
+	n := 0
+	for _, line := range entries {
 		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" {
 			continue
 		}
-		at := fmt.Sprintf("USERS line %d", i+1)
+		n++
+		at := fmt.Sprintf("USERS entry %d", n)
 		cut := strings.LastIndex(line, ":")
 		if cut < 0 {
-			l.fail(at + " must look like `name: token`")
+			l.fail(at + " must look like `name:token`")
 			continue
 		}
 		name, token := strings.TrimSpace(line[:cut]), strings.TrimSpace(line[cut+1:])
@@ -232,25 +232,13 @@ func (l *loader) users() []User {
 	return users
 }
 
-// AdminName is the person ADMIN_TOKEN streams as.
-const AdminName = "admin"
-
-// AdminStreamToken is the token in the admin's own addon URL. Addon URLs end up in players, logs
-// and stream links, so it's a one-way hash: a leaked URL doesn't reveal ADMIN_TOKEN, and a new
-// ADMIN_TOKEN gives a new URL.
-func AdminStreamToken(adminToken string) string {
-	mac := hmac.New(sha256.New, []byte(adminToken))
-	mac.Write([]byte("plunder admin stream token"))
-	return hex.EncodeToString(mac.Sum(nil))[:32]
-}
-
 // checkToken validates a secret that goes into URL paths.
 func checkToken(t string) error {
 	if len(t) < 16 {
 		return errors.New("must be at least 16 characters (e.g. `openssl rand -hex 16`)")
 	}
-	if strings.ContainsAny(t, "/?#% \t") {
-		return errors.New("must not contain '/', '?', '#', '%' or spaces")
+	if strings.ContainsAny(t, "/?#%,<> \t") {
+		return errors.New("must not contain '/', '?', '#', '%', ',', '<', '>' or spaces")
 	}
 	return nil
 }
