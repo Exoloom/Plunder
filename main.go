@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"plunder/internal/config"
 	"plunder/internal/engine"
 	"plunder/internal/gluetun"
+	"plunder/internal/reload"
 	"plunder/internal/server"
 )
 
@@ -27,8 +30,11 @@ import (
 var version = "0.1.0-dev"
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		os.Exit(healthcheck())
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "healthcheck":
+			os.Exit(healthcheck())
+		}
 	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "plunder:", err)
@@ -37,12 +43,36 @@ func main() {
 }
 
 func run() error {
-	cfg, err := config.Load()
+	// The container's environment, as the compose file set it when the container was created.
+	base := config.Environ()
+	// People may have changed in the compose file since then. Docker reuses the old environment
+	// when a container restarts, so read the file now too, if its folder is mounted.
+	fileEnv, file, err := reload.Read(reload.Dir)
+	compose := server.ComposeStatus{File: file, NeedsRestart: pendingRestart(base, fileEnv)}
+	cfg, cfgErr := config.Parse(overlay(base, fileEnv))
+	if cfgErr != nil && fileEnv != nil {
+		if _, baseErr := config.Parse(base); baseErr == nil {
+			err = cfgErr // the problem is only in the file
+		}
+	}
 	if err != nil {
-		return fmt.Errorf("configuration:\n%w", err)
+		// Start with the container's own settings until the file is fixed.
+		compose.Error = err.Error()
+		cfg, cfgErr = config.Parse(base)
+	}
+	if cfgErr != nil {
+		return fmt.Errorf("configuration:\n%w", cfgErr)
 	}
 	log := newLogger(cfg.LogLevel)
 	log.Info("starting plunder", "version", version)
+	switch {
+	case compose.Error != "":
+		log.Error("not using people from the compose file until it's fixed", "file", file, "err", compose.Error)
+	case fileEnv == nil:
+		log.Info("the compose folder isn't mounted at " + reload.Dir + ", so changes to people apply after a restart")
+	default:
+		log.Info("changes to people apply when the compose file is saved", "file", file)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -92,9 +122,45 @@ func run() error {
 		}()
 	}
 
+	app := server.New(server.Options{
+		Config:        cfg,
+		Engine:        eng,
+		Upstreams:     ups,
+		Log:           log.With("component", "http"),
+		Version:       version,
+		TorrentPort:   torrentPort,
+		PortForwarded: gt != nil,
+	})
+	app.SetCompose(compose)
+	go reload.Watch(ctx, reload.Dir, 2*time.Second, log.With("component", "reload"), func(next map[string]string, file string, err error) {
+		if next == nil && err == nil {
+			return // the file or the mount went away: keep what's running
+		}
+		st := server.ComposeStatus{File: file}
+		if err == nil {
+			var nc *config.Config
+			if nc, err = config.Parse(overlay(base, next)); err == nil {
+				res := app.Apply(nc)
+				st.NeedsRestart = pendingRestart(base, next)
+				if res.Changed() {
+					log.Info("applied changes to people", "file", file, "added", res.Added, "removed", res.Removed,
+						"new_token", res.NewToken, "admin_token_changed", res.AdminTokenChanged, "streams_ended", res.StreamsEnded)
+				}
+				if len(st.NeedsRestart) > 0 {
+					log.Info("saved settings that apply after `docker compose up -d`", "settings", st.NeedsRestart)
+				}
+			}
+		}
+		if err != nil {
+			st.Error = err.Error()
+			log.Error("not applied: fix the compose file", "file", file, "err", err)
+		}
+		app.SetCompose(st)
+	})
+
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           server.New(cfg, eng, ups, log.With("component", "http"), version).Handler(),
+		Handler:           app.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		// No write timeout: streams last as long as playback.
 		IdleTimeout: 2 * time.Minute,
@@ -102,9 +168,14 @@ func run() error {
 	srvErr := make(chan error, 1)
 	go func() { srvErr <- srv.ListenAndServe() }()
 
-	log.Info("listening", "addr", cfg.ListenAddr, "torrent_port", torrentPort, "upstreams", len(cfg.Upstreams))
-	log.Info("install the addon in Tortuga or Stremio with this URL (keep it private)",
-		"url", cfg.BaseURL+"/"+cfg.Token+"/manifest.json")
+	log.Info("listening", "addr", cfg.ListenAddr, "torrent_port", torrentPort, "upstreams", len(cfg.Upstreams),
+		"people", len(cfg.Users))
+	for _, u := range cfg.Users {
+		log.Info("addon install URL (keep it private)", "person", u.Name, "url", cfg.BaseURL+"/"+u.Token+"/manifest.json")
+	}
+	if cfg.AdminToken != "" {
+		log.Info("dashboard", "url", cfg.BaseURL+"/admin")
+	}
 
 	select {
 	case err := <-srvErr:
@@ -155,4 +226,28 @@ func healthcheck() int {
 		return 1
 	}
 	return 0
+}
+
+// overlay lays the settings that apply live, as found in the compose file, over the container's
+// environment. A setting removed from the file is removed.
+func overlay(base, file map[string]string) map[string]string {
+	env := maps.Clone(base)
+	if file != nil {
+		for _, k := range config.LiveKeys {
+			env[k] = file[k]
+		}
+	}
+	return env
+}
+
+// pendingRestart lists settings changed in the compose file that only apply when the container
+// is recreated.
+func pendingRestart(base, file map[string]string) []string {
+	var keys []string
+	for _, k := range config.Keys {
+		if v, ok := file[k]; ok && !slices.Contains(config.LiveKeys, k) && v != base[k] {
+			keys = append(keys, k)
+		}
+	}
+	return keys
 }

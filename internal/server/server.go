@@ -1,5 +1,5 @@
-// Package server exposes Plunder over HTTP: the Stremio addon endpoints and the torrent-backed
-// file streams they point to.
+// Package server exposes Plunder over HTTP: the Stremio addon endpoints, the torrent-backed file
+// streams they point to, and the admin dashboard.
 package server
 
 import (
@@ -23,35 +23,76 @@ import (
 	"plunder/internal/addon"
 	"plunder/internal/config"
 	"plunder/internal/engine"
+	"plunder/internal/reload"
 )
 
 const maxTrackersPerRequest = 30
 
+type Options struct {
+	Config    *config.Config
+	Engine    *engine.Engine
+	Upstreams *addon.Upstreams
+	Log       *slog.Logger
+	Version   string
+	// The port peers reach this server on, and whether it is gluetun's forwarded port.
+	TorrentPort   int
+	PortForwarded bool
+}
+
 type Server struct {
-	cfg       *config.Config
+	cfg       *config.Config // settings that need a restart; people and the admin token are in access
 	engine    *engine.Engine
 	upstreams *addon.Upstreams
 	rewriter  addon.Rewriter
 	log       *slog.Logger
 	version   string
+	started   time.Time
 
+	torrentPort   int
+	portForwarded bool
+
+	// Who may stream and who may sign in to the dashboard. Swapped whole by Apply.
+	access atomic.Pointer[access]
 	// Numbers stream requests so a request's open and closed log lines can be matched.
 	streamSeq atomic.Uint64
+	tracker   tracker
+	rates     rateMeter
+	compose   atomic.Pointer[ComposeStatus]
 }
 
-func New(cfg *config.Config, eng *engine.Engine, ups *addon.Upstreams, log *slog.Logger, version string) *Server {
-	return &Server{
-		cfg:       cfg,
-		engine:    eng,
-		upstreams: ups,
-		rewriter: addon.Rewriter{
-			BaseURL:         cfg.BaseURL,
-			Token:           cfg.Token,
-			PassthroughHTTP: cfg.PassthroughHTTP,
-		},
-		log:     log,
-		version: version,
+type access struct {
+	users []config.User
+	// The dashboard's sign-in token, and the key its session cookies are signed with. Both are
+	// empty when the dashboard is off.
+	adminToken string
+	sessionKey []byte
+}
+
+func newAccess(c *config.Config) *access {
+	a := &access{users: c.Users, adminToken: c.AdminToken}
+	if c.AdminToken != "" {
+		a.sessionKey = deriveKey(c.AdminToken)
 	}
+	return a
+}
+
+func New(o Options) *Server {
+	s := &Server{
+		cfg:       o.Config,
+		engine:    o.Engine,
+		upstreams: o.Upstreams,
+		rewriter: addon.Rewriter{
+			BaseURL:         o.Config.BaseURL,
+			PassthroughHTTP: o.Config.PassthroughHTTP,
+		},
+		log:           o.Log,
+		version:       o.Version,
+		started:       time.Now(),
+		torrentPort:   o.TorrentPort,
+		portForwarded: o.PortForwarded,
+	}
+	s.access.Store(newAccess(o.Config))
+	return s
 }
 
 func (s *Server) Handler() http.Handler {
@@ -62,28 +103,109 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /{token}/stream/{type}/{id}", s.auth(s.streams))
 	mux.HandleFunc("GET /{token}/play/{infohash}/{file}", s.auth(s.play))
 	mux.HandleFunc("GET /{token}/play/{infohash}/{file}/{name}", s.auth(s.play))
-	mux.HandleFunc("GET /{token}/status", s.auth(s.status))
+	mux.HandleFunc("GET /admin", s.adminOnly(func(w http.ResponseWriter, _ *http.Request) { seeOther(w, "admin/") }))
+	mux.HandleFunc("GET /admin/{$}", s.adminOnly(s.dashboard))
+	mux.HandleFunc("POST /admin/login", s.adminOnly(s.login))
+	mux.HandleFunc("POST /admin/logout", s.adminOnly(s.logout))
+	mux.HandleFunc("GET /admin/status.json", s.adminOnly(s.statusJSON))
 	return cors(mux)
 }
 
-func (s *Server) index(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Write([]byte("Plunder is running. Install the addon from <BASE_URL>/<TOKEN>/manifest.json\n"))
+// caller is who a request's token belongs to.
+type caller struct {
+	name  string
+	token string
 }
 
-// auth rejects requests whose token path segment doesn't match. It answers 404 rather than 401 so
-// the server doesn't confirm that a path is guarded.
-func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
+// callerHandler serves a request from c.
+type callerHandler func(w http.ResponseWriter, r *http.Request, c caller)
+
+func (s *Server) index(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Write([]byte("Plunder is running. Install the addon from <BASE_URL>/<your token>/manifest.json\n"))
+}
+
+// auth passes a request on to next with whoever its token path segment belongs to. Unknown tokens
+// get 404 rather than 401, so the server doesn't confirm that a path is guarded.
+func (s *Server) auth(next callerHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if subtle.ConstantTimeCompare([]byte(r.PathValue("token")), []byte(s.cfg.Token)) != 1 {
+		c, ok := s.callerFor(r.PathValue("token"))
+		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-		next(w, r)
+		s.tracker.seen(c.name, clientIP(r))
+		next(w, r, c)
 	}
 }
 
-func (s *Server) manifest(w http.ResponseWriter, _ *http.Request) {
+// callerFor finds who token belongs to. It compares against every token in constant time, so
+// response times don't reveal whether a guess came close to someone's token.
+func (s *Server) callerFor(token string) (caller, bool) {
+	var match caller
+	found := 0
+	for _, u := range s.access.Load().users {
+		eq := subtle.ConstantTimeCompare([]byte(token), []byte(u.Token))
+		if eq == 1 {
+			match = caller{name: u.Name, token: u.Token}
+		}
+		found |= eq
+	}
+	return match, found == 1
+}
+
+// ComposeStatus is what the dashboard says about the compose file.
+type ComposeStatus struct {
+	File         string   // empty when its folder isn't mounted
+	Error        string   // why the latest edit isn't applied
+	NeedsRestart []string // saved settings that apply when the container is recreated
+}
+
+// SetCompose updates what the dashboard says about the compose file.
+func (s *Server) SetCompose(st ComposeStatus) { s.compose.Store(&st) }
+
+// Apply switches to next's people and admin token while running, after the compose file was
+// saved. People who were removed, or whose token changed, lose access at once and their open
+// streams end.
+func (s *Server) Apply(next *config.Config) reload.Result {
+	// Swapped before ending streams, so a stream starting meanwhile fails its token check.
+	old := s.access.Swap(newAccess(next))
+	byName := func(users []config.User) map[string]config.User {
+		m := make(map[string]config.User, len(users))
+		for _, u := range users {
+			m[strings.ToLower(u.Name)] = u
+		}
+		return m
+	}
+	before, after := byName(old.users), byName(next.Users)
+
+	var res reload.Result
+	for _, u := range old.users {
+		switch n, kept := after[strings.ToLower(u.Name)]; {
+		case !kept:
+			res.Removed = append(res.Removed, u.Name)
+			res.StreamsEnded += s.tracker.revoke(u.Token)
+		case n.Token != u.Token:
+			res.NewToken = append(res.NewToken, n.Name)
+			res.StreamsEnded += s.tracker.revoke(u.Token)
+		}
+	}
+	for _, u := range next.Users {
+		if _, existed := before[strings.ToLower(u.Name)]; !existed {
+			res.Added = append(res.Added, u.Name)
+		}
+	}
+	res.AdminTokenChanged = old.adminToken != next.AdminToken
+
+	keep := make(map[string]bool, len(after))
+	for name := range after {
+		keep[name] = true
+	}
+	s.tracker.forget(keep)
+	return res
+}
+
+func (s *Server) manifest(w http.ResponseWriter, _ *http.Request, _ caller) {
 	types, idPrefixes := s.upstreams.Supported()
 	m := map[string]any{
 		"id":          "community.plunder",
@@ -103,7 +225,7 @@ func (s *Server) manifest(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, m)
 }
 
-func (s *Server) streams(w http.ResponseWriter, r *http.Request) {
+func (s *Server) streams(w http.ResponseWriter, r *http.Request, c caller) {
 	typ := r.PathValue("type")
 	id, ok := strings.CutSuffix(r.PathValue("id"), ".json")
 	if !ok || id == "" || typ == "" {
@@ -111,13 +233,21 @@ func (s *Server) streams(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	upstream := s.upstreams.Streams(r.Context(), typ, id)
-	out := s.rewriter.Rewrite(upstream)
-	s.log.Info("streams", "type", typ, "id", id, "upstream", len(upstream), "returned", len(out))
+	out := s.rewriter.Rewrite(upstream, c.token)
+	s.log.Info("streams", "user", c.name, "type", typ, "id", id, "upstream", len(upstream), "returned", len(out))
 	writeJSON(w, map[string]any{"streams": out})
 }
 
-func (s *Server) play(w http.ResponseWriter, r *http.Request) {
+func (s *Server) play(w http.ResponseWriter, r *http.Request, c caller) {
 	start := time.Now()
+	r, live, done := s.tracker.start(w, r, c)
+	defer done()
+	// A reload that landed between auth and start couldn't end this stream, so check again now.
+	if _, ok := s.callerFor(c.token); !ok {
+		http.NotFound(w, r)
+		return
+	}
+	log := s.log.With("user", c.name)
 	ihHex := strings.ToLower(r.PathValue("infohash"))
 	if b, err := hex.DecodeString(ihHex); err != nil || len(b) != 20 {
 		http.Error(w, "invalid infohash", http.StatusBadRequest)
@@ -146,10 +276,10 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, context.Canceled):
 			// Client went away.
 		case errors.Is(err, engine.ErrMetadataTimeout):
-			s.log.Warn("no metadata from peers", "infohash", ihHex, "timeout", s.cfg.MetadataTimeout)
+			log.Warn("no metadata from peers", "infohash", ihHex, "timeout", s.cfg.MetadataTimeout)
 			http.Error(w, "timed out fetching torrent metadata (no peers?)", http.StatusGatewayTimeout)
 		default:
-			s.log.Error("adding torrent", "infohash", ihHex, "err", err)
+			log.Error("adding torrent", "infohash", ihHex, "err", err)
 			http.Error(w, "could not add torrent", http.StatusInternalServerError)
 		}
 		return
@@ -180,19 +310,20 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	// Stable per file, so players can resume with If-Range.
 	w.Header().Set("ETag", `"`+ihHex+"-"+strconv.Itoa(indexOf(t.Files(), f))+`"`)
 
-	s.serveMetered(w, r, t, f.Length(), name, readahead, content, start)
+	s.tracker.describe(live, t.InfoHash().HexString(), name, f.Length(), rangeStart(r.Header.Get("Range"), f.Length()))
+	s.serveMetered(log, w, r, t, f.Length(), name, readahead, content, start, live)
 }
 
 // serveMetered streams the file and logs the request: an "open" line with where playback starts,
 // and a "closed" line with throughput, time to first byte and stalls. Players also send HEAD
 // probes; those are logged at debug level only.
-func (s *Server) serveMetered(w http.ResponseWriter, r *http.Request, t *torrent.Torrent, size int64,
-	name string, readahead engine.Readahead, content io.ReadSeeker, start time.Time) {
+func (s *Server) serveMetered(log *slog.Logger, w http.ResponseWriter, r *http.Request, t *torrent.Torrent,
+	size int64, name string, readahead engine.Readahead, content io.ReadSeeker, start time.Time, live *liveStream) {
 	level := slog.LevelInfo
 	if r.Method == http.MethodHead {
 		level = slog.LevelDebug
 	}
-	log := s.log.With("stream", s.streamSeq.Add(1), "file", name)
+	log = log.With("stream", s.streamSeq.Add(1), "file", name)
 	peers := func() int { return t.Stats().ActivePeers }
 
 	log.Log(r.Context(), level, "stream open",
@@ -203,14 +334,19 @@ func (s *Server) serveMetered(w http.ResponseWriter, r *http.Request, t *torrent
 		"peers", peers())
 
 	m := newStreamMeter(start)
+	m.live = &live.sent
 	m.onStall = func(d time.Duration) {
 		log.Warn("stream stalled waiting for torrent data", "waited", roundDur(d), "peers", peers())
 	}
 	http.ServeContent(m.writer(w), r, name, time.Time{}, m.reader(content))
 
 	elapsed := time.Since(start)
+	outcome := m.outcome(r.Context().Err() != nil)
+	if errors.Is(context.Cause(r.Context()), errRevoked) {
+		outcome = "revoked"
+	}
 	log.Log(context.Background(), level, "stream closed",
-		"outcome", m.outcome(r.Context().Err() != nil),
+		"outcome", outcome,
 		"sent", humanBytes(m.sent),
 		"took", roundDur(elapsed),
 		"rate", m.rate(elapsed-m.firstByte),
@@ -220,13 +356,6 @@ func (s *Server) serveMetered(w http.ResponseWriter, r *http.Request, t *torrent
 		"peers", peers())
 }
 
-func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, map[string]any{
-		"version":  s.version,
-		"torrents": s.engine.Status(),
-	})
-}
-
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	enc := json.NewEncoder(w)
@@ -234,9 +363,14 @@ func writeJSON(w http.ResponseWriter, v any) {
 	enc.Encode(v)
 }
 
-// cors allows browser-based clients (Stremio Web) to call the addon and stream endpoints.
+// cors allows browser-based clients (Stremio Web) to call the addon and stream endpoints. The
+// dashboard is for this site only.
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/admin" || strings.HasPrefix(r.URL.Path, "/admin/") {
+			next.ServeHTTP(w, r)
+			return
+		}
 		h := w.Header()
 		h.Set("Access-Control-Allow-Origin", "*")
 		h.Set("Access-Control-Allow-Headers", "*")

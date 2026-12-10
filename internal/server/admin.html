@@ -1,0 +1,189 @@
+{{define "head"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Plunder</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f6f6f4; --panel: #fff; --fg: #1c1917; --muted: #78716c; --line: #e7e5e4;
+  --accent: #2563eb; --good: #15803d; --warn: #b45309; --bad: #b91c1c;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #111110; --panel: #1b1a19; --fg: #f2f1ef; --muted: #a29e99; --line: #2c2a28;
+    --accent: #7aa7ff; --good: #4ade80; --warn: #fbbf24; --bad: #f87171; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, sans-serif; }
+.wrap { max-width: 68rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+header, .row { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+header { margin-bottom: 1.25rem; }
+h1 { font-size: 1.1rem; margin: 0; }
+h2 { font-size: .9rem; margin: 1.75rem 0 .5rem; }
+.muted, th, .sub, footer { color: var(--muted); font-weight: 400; }
+button { font: inherit; color: inherit; cursor: pointer; }
+.link { background: none; border: 0; padding: 0; color: var(--accent); }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); }
+.tile { background: var(--panel); padding: .8rem 1rem; }
+.tile b { display: block; font-size: 1.35rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.sub { font-size: .8rem; }
+.notice { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--warn); padding: .6rem .9rem; margin-bottom: 1rem; }
+.notice.bad { border-left-color: var(--bad); }
+table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); }
+th, td { padding: .55rem .8rem; text-align: left; white-space: nowrap; }
+th { font-size: .8rem; font-weight: 500; }
+td { border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.num { text-align: right; }
+/* Takes the spare width and cuts long names short, so tables never scroll sideways. */
+.fill { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pct { width: 8rem; }
+.bar { height: 3px; background: var(--line); margin-top: .3rem; }
+.bar i { display: block; height: 100%; background: var(--accent); }
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--line); margin-right: .45rem; }
+.dot.good { background: var(--good); }
+.dot.bad { background: var(--bad); }
+form.inline { display: inline; }
+.warn { color: var(--warn); text-decoration: underline dotted; cursor: help; }
+.empty { background: var(--panel); border: 1px solid var(--line); color: var(--muted); padding: .7rem .8rem; margin: 0; }
+code { font: 12px ui-monospace, Consolas, monospace; }
+.copy { margin-left: .5rem; padding: .1rem .5rem; border: 1px solid var(--line); background: none; font-size: .8rem; }
+footer { margin-top: 2rem; font-size: .85rem; }
+@media (max-width: 720px) { .opt { display: none; } }
+.login { max-width: 21rem; margin: 18vh auto 0; padding: 0 1rem; }
+.login p { color: var(--muted); }
+.login input, .login button { display: block; width: 100%; font: inherit; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: 0; }
+.login input { background: var(--panel); color: inherit; margin-bottom: .6rem; }
+.login button { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.error { color: var(--bad); }
+</style>
+</head>
+<body>
+{{end}}
+
+{{define "login"}}{{template "head"}}
+<form class="login" method="post" action="login">
+  <h1>Plunder</h1>
+  <p>Sign in with the <code>ADMIN_TOKEN</code> from your compose file.</p>
+  {{with .}}<p class="error" role="alert">{{.}}</p>{{end}}
+  <input type="password" name="token" placeholder="Admin token" autocomplete="current-password" required autofocus aria-label="Admin token">
+  <button>Sign in</button>
+</form>
+</body>
+</html>
+{{end}}
+
+{{define "dashboard"}}{{template "head"}}
+<div class="wrap">
+<header>
+  <h1>Plunder <span class="muted">v{{.Version}}</span></h1>
+  <div><span class="muted">Up {{.Uptime}}</span> · <form class="inline" method="post" action="logout"><button class="link">Sign out</button></form></div>
+</header>
+
+<main id="dash">
+{{with .ComposeError}}<p class="notice bad">Your compose file has a problem, so the latest change to people isn't applied: {{.}}</p>{{end}}
+{{with .NeedsRestart}}<p class="notice">Saved changes to {{range $i, $k := .}}{{if $i}}, {{end}}<code>{{$k}}</code>{{end}} apply after <code>docker compose up -d</code>, which restarts Plunder.</p>{{end}}
+
+<div class="grid">
+  <div class="tile"><span class="sub">Watching now</span><b>{{.Watching}}</b><span class="sub">of {{len .People}} people · {{.ActiveToday}} active today</span></div>
+  <div class="tile"><span class="sub">Cache</span><b>{{.CacheUsed}}</b><span class="sub">of {{.CacheLimit}}</span><div class="bar"><i style="width:{{.CachePercent}}%"></i></div></div>
+  <div class="tile"><span class="sub">Speed</span><b>↓ {{.DownRate}}</b><span class="sub">↑ {{.UpRate}} · {{.Downloaded}} down, {{.Uploaded}} up since start</span></div>
+  <div class="tile"><span class="sub">Torrents</span><b>{{len .Torrents}}</b><span class="sub">{{.Seeding}} seeding</span></div>
+  <div class="tile"><span class="sub">Peer port</span><b>{{.PeerPort}}</b><span class="sub">{{if .Forwarded}}forwarded by gluetun{{else}}fixed port{{end}}{{if .Torrents}} · {{if .IncomingPeers}}{{.IncomingPeers}} peers connected in{{else}}<span class="warn" title="Peers can't reach this port, so streams start slower. Without a VPN, forward it on your router. With gluetun, set GLUETUN_CONTROL_URL to use its forwarded port.">nobody connected in yet</span>{{end}}{{end}}</span></div>
+</div>
+
+<h2>Now playing</h2>
+{{if .Playing}}
+<table>
+  <tr><th>Person</th><th class="fill">Title</th><th class="pct">Progress</th><th class="num">Download</th><th class="num opt">Peers</th><th class="num opt">For</th></tr>
+  {{range .Playing}}
+  <tr>
+    <td>{{.Person}}</td>
+    <td class="fill" title="{{.Title}}">{{.Title}}</td>
+    <td class="pct" title="{{.Position}}">{{.Percent}}%<div class="bar"><i style="width:{{.Percent}}%"></i></div></td>
+    <td class="num">{{.Speed}}</td>
+    <td class="num opt">{{.Peers}}</td>
+    <td class="num opt">{{.Since}}</td>
+  </tr>
+  {{end}}
+</table>
+{{else}}<p class="empty">Nobody is watching right now.</p>{{end}}
+
+<h2>People</h2>
+<table>
+  <tr><th>Name</th><th>Status</th><th class="fill opt">Last watched</th><th class="num opt">Networks today</th><th class="num opt">Streamed</th><th class="num">Addon URL</th></tr>
+  {{range .People}}
+  <tr>
+    <td>{{.Name}}</td>
+    <td><span class="dot{{if .Watching}} good{{end}}"></span>{{.Status}}</td>
+    <td class="fill opt" title="{{.Watched}}">{{with .Watched}}{{.}}{{else}}<span class="muted">–</span>{{end}}</td>
+    <td class="num opt">{{if .Shared}}<span class="warn" title="Seen from {{.Networks}} networks in a day, so their link may have been shared. Travel or switching between Wi-Fi and mobile data can also cause this.">{{.Networks}}</span>{{else}}{{.Networks}}{{end}}</td>
+    <td class="num opt">{{.Streamed}}</td>
+    <td class="num"><code class="opt">{{.ShortURL}}</code><button type="button" class="copy" data-copy="{{.URL}}">Copy</button></td>
+  </tr>
+  {{end}}
+</table>
+
+<h2>Torrents</h2>
+{{if .Torrents}}
+<table>
+  <tr><th class="fill">Name</th><th>State</th><th class="pct">Progress</th><th class="num opt">Peers</th><th class="num opt">Speed</th><th class="num">Ratio</th></tr>
+  {{range .Torrents}}
+  <tr>
+    <td class="fill" title="{{.Name}}">{{.Name}}</td>
+    <td>{{.State}}</td>
+    <td class="pct" title="{{.Size}}">{{.Percent}}%<div class="bar"><i style="width:{{.Percent}}%"></i></div></td>
+    <td class="num opt">{{.Peers}} <span class="muted">({{.Seeders}} seeds)</span></td>
+    <td class="num opt">{{.Speed}}</td>
+    <td class="num">{{.Ratio}}</td>
+  </tr>
+  {{end}}
+</table>
+{{else}}<p class="empty">No torrents in the cache.</p>{{end}}
+
+<h2>Upstream addons</h2>
+<table>
+  <tr><th class="fill">Addon</th><th class="opt">Host</th><th>Status</th></tr>
+  {{range .Upstreams}}
+  <tr>
+    <td class="fill">{{with .Name}}{{.}}{{else}}<span class="muted">Unknown</span>{{end}}</td>
+    <td class="opt">{{.Host}}</td>
+    <td>{{if .Loaded}}<span class="dot good"></span>Loaded{{else}}<span class="dot bad"></span>Not loaded, retrying{{end}}</td>
+  </tr>
+  {{end}}
+</table>
+
+<footer>Read-only. People are the <code>USERS</code> in your compose file.
+{{if .ComposeFile}}Changes apply as soon as you save {{.ComposeFile}}.{{else}}After editing, run <code>docker compose up -d</code>.{{end}}</footer>
+</main>
+</div>
+<script>
+let pausedUntil = 0;
+document.addEventListener('click', e => {
+  const button = e.target.closest('.copy');
+  if (!button) return;
+  pausedUntil = Date.now() + 2000;
+  const done = () => { button.textContent = 'Copied'; setTimeout(() => { button.textContent = 'Copy'; }, 1500); };
+  // The clipboard API needs HTTPS or localhost; Plunder is often plain HTTP on a LAN.
+  if (window.isSecureContext && navigator.clipboard) return navigator.clipboard.writeText(button.dataset.copy).then(done);
+  const area = Object.assign(document.createElement('textarea'), { value: button.dataset.copy });
+  document.body.append(area);
+  area.select();
+  if (document.execCommand('copy')) done();
+  area.remove();
+});
+// Refresh every 5 seconds while visible, but not while something is selected or just copied.
+setInterval(async () => {
+  if (document.hidden || String(getSelection()) || Date.now() < pausedUntil) return;
+  try {
+    const html = await (await fetch(location.href, { cache: 'no-store' })).text();
+    const next = new DOMParser().parseFromString(html, 'text/html').getElementById('dash');
+    if (next) document.getElementById('dash').replaceWith(next);
+    else location.reload(); // signed out
+  } catch { /* offline for a moment */ }
+}, 5000);
+</script>
+</body>
+</html>
+{{end}}

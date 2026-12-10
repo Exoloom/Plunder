@@ -6,6 +6,7 @@ require (
 	github.com/anacrolix/generics v0.3.0
 	github.com/anacrolix/torrent v1.64.0
 	golang.org/x/time v0.14.0
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (

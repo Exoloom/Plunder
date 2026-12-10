@@ -24,7 +24,6 @@ var sourceKeys = []string{
 
 type Rewriter struct {
 	BaseURL         string
-	Token           string
 	PassthroughHTTP bool
 }
 
@@ -38,8 +37,9 @@ type P2P struct {
 
 // Rewrite converts upstream streams into streams every client can play: P2P sources (infoHash or
 // magnet links) become HTTP URLs on this server, HTTP(S) streams pass through if enabled, and
-// anything else is dropped. Order is kept and duplicate torrent files are removed.
-func (rw Rewriter) Rewrite(streams []map[string]any) []map[string]any {
+// anything else is dropped. Order is kept and duplicate torrent files are removed. The HTTP URLs
+// carry token, the requesting user's own, so revoking it also stops the links they were given.
+func (rw Rewriter) Rewrite(streams []map[string]any, token string) []map[string]any {
 	out := make([]map[string]any, 0, len(streams))
 	seen := map[string]bool{}
 	for _, s := range streams {
@@ -49,7 +49,7 @@ func (rw Rewriter) Rewrite(streams []map[string]any) []map[string]any {
 				continue
 			}
 			seen[key] = true
-			out = append(out, rw.toHTTP(s, p))
+			out = append(out, rw.toHTTP(s, p, token))
 			continue
 		}
 		if rw.PassthroughHTTP {
@@ -94,8 +94,8 @@ func ExtractP2P(s map[string]any) (P2P, bool) {
 	return p, true
 }
 
-// PlayURL is the HTTP URL on this server that streams p.
-func (rw Rewriter) PlayURL(p P2P) string {
+// PlayURL is the HTTP URL on this server that streams p to the user with token.
+func (rw Rewriter) PlayURL(p P2P, token string) string {
 	idx := "auto"
 	if p.FileIdx >= 0 {
 		idx = strconv.Itoa(p.FileIdx)
@@ -112,19 +112,19 @@ func (rw Rewriter) PlayURL(p P2P) string {
 	if p.FileIdx < 0 && p.Filename != "" {
 		q.Set("fn", p.Filename)
 	}
-	u := rw.BaseURL + "/" + rw.Token + "/play/" + p.InfoHash + "/" + idx + "/" + url.PathEscape(name)
+	u := rw.BaseURL + "/" + token + "/play/" + p.InfoHash + "/" + idx + "/" + url.PathEscape(name)
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
 	return u
 }
 
-func (rw Rewriter) toHTTP(s map[string]any, p P2P) map[string]any {
+func (rw Rewriter) toHTTP(s map[string]any, p P2P, token string) map[string]any {
 	out := maps.Clone(s)
 	for _, k := range sourceKeys {
 		delete(out, k)
 	}
-	out["url"] = rw.PlayURL(p)
+	out["url"] = rw.PlayURL(p, token)
 
 	bh := map[string]any{}
 	if old, ok := s["behaviorHints"].(map[string]any); ok {

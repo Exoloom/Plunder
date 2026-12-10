@@ -779,11 +779,16 @@ type TorrentStatus struct {
 	Size           int64  `json:"size"`
 	BytesCompleted int64  `json:"bytesCompleted"`
 	ActiveStreams  int    `json:"activeStreams"`
-	Peers          int    `json:"peers"`
-	Seeders        int    `json:"seeders"`
-	BytesRead      int64  `json:"bytesDownloaded"`
-	BytesWritten   int64  `json:"bytesUploaded"`
-	IdleSeconds    int64  `json:"idleSeconds"`
+	// "streaming", "metadata" (waiting for it from peers), "idle" (kept for resuming playback)
+	// or "seeding" (giving back to the swarm after playback).
+	State   string `json:"state"`
+	Peers   int    `json:"peers"`
+	Seeders int    `json:"seeders"`
+	// Peers that connected to us, which only happens if the peer port is reachable.
+	IncomingPeers int   `json:"incomingPeers"`
+	BytesRead     int64 `json:"bytesDownloaded"`
+	BytesWritten  int64 `json:"bytesUploaded"`
+	IdleSeconds   int64 `json:"idleSeconds"`
 }
 
 func (e *Engine) Status() []TorrentStatus {
@@ -797,6 +802,16 @@ func (e *Engine) Status() []TorrentStatus {
 		if en.readers == 0 {
 			s.IdleSeconds = int64(now.Sub(en.lastUsed).Seconds())
 		}
+		switch {
+		case en.readers > 0:
+			s.State = "streaming"
+		case !hasInfo:
+			s.State = "metadata"
+		case now.Sub(en.lastUsed) <= e.opts.IdleTimeout:
+			s.State = "idle"
+		default:
+			s.State = "seeding"
+		}
 		if hasInfo {
 			s.Name = en.t.Name()
 			s.Size = en.t.Length()
@@ -807,10 +822,25 @@ func (e *Engine) Status() []TorrentStatus {
 		s.Seeders = st.ConnectedSeeders
 		s.BytesRead = st.BytesReadUsefulData.Int64()
 		s.BytesWritten = st.BytesWrittenData.Int64()
+		for _, pc := range en.t.PeerConns() {
+			if pc.Discovery == torrent.PeerSourceIncoming {
+				s.IncomingPeers++
+			}
+		}
 		out = append(out, s)
 	}
 	slices.SortFunc(out, func(a, b TorrentStatus) int { return strings.Compare(a.InfoHash, b.InfoHash) })
 	return out
+}
+
+// Totals is the torrent data downloaded and uploaded since Plunder started, including torrents
+// since evicted from the cache.
+func (e *Engine) Totals() (down, up int64) {
+	if e.cl == nil {
+		return 0, 0
+	}
+	st := e.cl.Stats()
+	return st.BytesReadUsefulData.Int64(), st.BytesWrittenData.Int64()
 }
 
 // Close shuts the client down and deletes all cached data.

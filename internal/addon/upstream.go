@@ -131,6 +131,29 @@ func (u *Upstreams) loadManifest(ctx context.Context, up *upstream) error {
 	return nil
 }
 
+// UpstreamStatus describes one upstream addon for the dashboard.
+type UpstreamStatus struct {
+	Name   string   `json:"name,omitempty"` // from its manifest, once loaded
+	Host   string   `json:"host"`           // never the full URL, which often holds API keys
+	Loaded bool     `json:"loaded"`
+	Types  []string `json:"types,omitempty"`
+}
+
+// Status reports each upstream, in configured order.
+func (u *Upstreams) Status() []UpstreamStatus {
+	out := make([]UpstreamStatus, 0, len(u.list))
+	for _, up := range u.list {
+		up.mu.RLock()
+		s := UpstreamStatus{Host: up.host}
+		if m := up.manifest; m != nil {
+			s.Name, s.Loaded, s.Types = m.name, true, m.types
+		}
+		up.mu.RUnlock()
+		out = append(out, s)
+	}
+	return out
+}
+
 // Supported returns the union of stream types and id prefixes across upstreams. idPrefixes is nil
 // when any upstream accepts every id (or hasn't loaded yet).
 func (u *Upstreams) Supported() (types, idPrefixes []string) {

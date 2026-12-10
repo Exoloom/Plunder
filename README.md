@@ -6,6 +6,8 @@ served from your own machine, behind your VPN. It provides no content of its own
 
 <p>
   <a href="#quick-start">Quick start</a> ·
+  <a href="#people">People</a> ·
+  <a href="#dashboard">Dashboard</a> ·
   <a href="#configuration">Configuration</a> ·
   <a href="#troubleshooting">Troubleshooting</a> ·
   <a href="#development">Development</a>
@@ -29,6 +31,8 @@ flowchart LR
 - **A cache, not a library**: torrent data stays within `CACHE_SIZE` and is cleared on restart
 - **Works with your addons**: Torrentio, MediaFusion, Comet, Knightcrawler or any addon returning torrents; debrid
   and other HTTP streams pass through unchanged
+- **Share it**: everyone gets their own addon URL. Add or remove people without a restart, and see who's watching
+  on a read-only dashboard
 
 ## Quick start
 
@@ -48,10 +52,11 @@ services:
     network_mode: service:gluetun # container:gluetun if gluetun is in another compose file
     environment:
       BASE_URL: http://192.168.1.10:8080 # how your devices reach Plunder, not localhost
-      TOKEN: your-random-secret # openssl rand -hex 16
       UPSTREAM_ADDONS: https://your-torrent-addon/manifest.json
+      ADMIN_TOKEN: <random token> # your secret, make it with: openssl rand -hex 16
     volumes:
       - plunder-data:/data
+      - .:/config:ro # lets changes to people apply when you save this file
     restart: unless-stopped
 
 volumes:
@@ -119,12 +124,13 @@ services:
         condition: service_healthy
     environment:
       BASE_URL: http://192.168.1.10:8080
-      TOKEN: your-random-secret
       UPSTREAM_ADDONS: https://your-torrent-addon/manifest.json
+      ADMIN_TOKEN: <random token>
       GLUETUN_CONTROL_URL: http://127.0.0.1:8000
       GLUETUN_API_KEY: your-gluetun-api-key # the same value as in gluetun
     volumes:
       - plunder-data:/data
+      - .:/config:ro
     restart: unless-stopped
 
 volumes:
@@ -148,14 +154,15 @@ services:
     container_name: plunder
     environment:
       BASE_URL: http://192.168.1.10:8080
-      TOKEN: your-random-secret
       UPSTREAM_ADDONS: https://your-torrent-addon/manifest.json
+      ADMIN_TOKEN: <random token>
     ports:
       - 8080:8080
       - 42069:42069/tcp
       - 42069:42069/udp
     volumes:
       - plunder-data:/data
+      - .:/config:ro
     restart: unless-stopped
 
 volumes:
@@ -168,7 +175,8 @@ To update: `docker compose pull plunder && docker compose up -d plunder`.
 
 ### Install the addon
 
-Plunder logs its install URL at startup: `BASE_URL/TOKEN/manifest.json`. Keep it private.
+Open `BASE_URL/admin`, sign in with `ADMIN_TOKEN` and copy your addon URL. Plunder also logs it at startup. Keep it
+private.
 
 - **Tortuga:** Settings → Addons → Install addon → paste the URL
 - **Stremio:** paste the URL in the Addons search box
@@ -176,10 +184,54 @@ Plunder logs its install URL at startup: `BASE_URL/TOKEN/manifest.json`. Keep it
 Then remove the original torrent addon, or every stream shows up twice. To watch away from home, put Plunder behind an
 HTTPS reverse proxy or Tailscale and set `BASE_URL` to that address.
 
+## People
+
+`ADMIN_TOKEN` gives you your own addon URL. Everyone else is one line in `USERS`: a name and their own token, made
+with `openssl rand -hex 16`. Their addon URL is `BASE_URL/<their token>/manifest.json`, also on the dashboard.
+
+```yaml
+      USERS: |
+        Alex: <random token>
+        Living room TV: <another random token>
+```
+
+Save the file and the change applies within seconds, without a restart. That's what the `.:/config:ro` volume is
+for: Plunder reads its own `environment:` from the compose file. Without it, run `docker compose up -d`, which
+restarts Plunder.
+
+New people can install straight away. Removed people lose access at once, including anything they're watching, and
+nobody else is interrupted. If someone's URL gets shared, give them a new token: the old URL and its stream links stop
+working.
+
+<details>
+<summary>Upgrading from 0.1</summary>
+
+Keep your `TOKEN`: it stays your addon URL, shown as `owner`, so nothing needs reinstalling. Add `USERS` for other
+people and a new `ADMIN_TOKEN` for the dashboard. While `TOKEN` is set, `ADMIN_TOKEN` only signs in.
+
+</details>
+
+## Dashboard
+
+Open `BASE_URL/admin` and sign in with `ADMIN_TOKEN`. The dashboard is read-only and refreshes on its own:
+
+- **Now playing**: who's watching what, how far in, and how fast it's coming in
+- **People**: when each person was last active, how much they've streamed, and their addon URL to copy. Someone seen
+  from 4 or more networks in a day is flagged, since their URL may have been shared
+- **Cache and torrents**: disk use against `CACHE_SIZE`, and each torrent's progress, peers and seed ratio
+- **Upstream addons**: whether each one loaded
+
+The admin token only ever goes into the sign-in form, never into a URL. Your own addon URL uses a token derived from it,
+so a leaked addon URL can stream but can't open the dashboard. Scripts can read the same data from
+`BASE_URL/admin/status.json` with `Authorization: Bearer <ADMIN_TOKEN>`.
+
 ## Configuration
 
-All settings are environment variables. The defaults suit most setups. Prefer an env file? Use
-[`docker-compose.yml`](docker-compose.yml) with [`.env.example`](.env.example), or the files in [`examples/`](examples).
+All settings live in the `environment:` of the plunder service in your compose file. The defaults suit most setups.
+Ready-made files: [`docker-compose.yml`](docker-compose.yml) for an existing gluetun, and [`examples/`](examples).
+
+`USERS`, `ADMIN_TOKEN` and `TOKEN` apply as soon as you save. Anything else applies with `docker compose up -d`,
+which restarts Plunder; the dashboard reminds you of saved settings still waiting for it.
 
 <details>
 <summary>All settings</summary>
@@ -187,8 +239,9 @@ All settings are environment variables. The defaults suit most setups. Prefer an
 | Variable | Default | Description |
 | --- | --- | --- |
 | `BASE_URL` | *required* | URL your players use to reach Plunder |
-| `TOKEN` | *required* | Secret path segment, 16+ characters |
 | `UPSTREAM_ADDONS` | *required* | Comma-separated addon manifest URLs |
+| `ADMIN_TOKEN` | *required* | Your secret, 16+ characters: signs in to the [dashboard](#dashboard) and gives you your own addon URL |
+| `USERS` | | Everyone else, one `name: token` line each; see [People](#people) |
 | `CACHE_SIZE` | `20GB` | Disk space for torrent data; should exceed your largest file |
 | `SEED_RATIO` | `1.5` | Seed after playback until uploaded = ratio × downloaded; `0` turns it off |
 | `SEED_TIME` | `24h` | Stop seeding this long after the last stream closed |
@@ -208,8 +261,8 @@ All settings are environment variables. The defaults suit most setups. Prefer an
 
 ## Troubleshooting
 
-Open `BASE_URL` in a browser: it should say "Plunder is running". `BASE_URL/TOKEN/status` lists active torrents, and
-`docker compose logs -f plunder` shows each stream with its startup time and stalls.
+Open `BASE_URL` in a browser: it should say "Plunder is running". The [dashboard](#dashboard) shows streams and
+torrents, and `docker compose logs -f plunder` shows each stream with its startup time and stalls.
 
 <details>
 <summary>Common problems</summary>
