@@ -211,6 +211,8 @@ func TestNetworkOf(t *testing.T) {
 		{"203.0.113.7", "203.0.113.200"},                 // a carrier moving a phone around
 		{"2001:db8:1:2:aaaa::1", "2001:db8:1:2:bbbb::9"}, // IPv6 privacy addresses at home
 		{"::ffff:203.0.113.7", "203.0.113.8"},            // IPv4-mapped
+		{"127.0.0.1", "192.168.0.20"},                    // the server itself and the LAN
+		{"10.0.0.5", "fd00::5"},
 	}
 	for _, p := range same {
 		if networkOf(p[0]) != networkOf(p[1]) {

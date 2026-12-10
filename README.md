@@ -223,8 +223,10 @@ read-only and refreshes on its own:
 
 - **Now playing**: who's watching what, how far in, and how fast it's coming in
 - **People**: when each person was last active, how much they've streamed, and their addon URL to copy. Someone seen
-  from 4 or more networks in a day is flagged, since their URL may have been shared
-- **Cache and torrents**: disk use against `CACHE_SIZE`, and each torrent's progress, peers and seed ratio
+  from 4 or more networks in a day is flagged, since their URL may have been shared (your LAN and the server itself
+  count as one network)
+- **Cache and torrents**: disk use against `CACHE_SIZE`, download and upload speeds, and how much of each torrent is
+  cached, its peers, its seed ratio against `SEED_RATIO` and how long it's kept
 - **Upstream addons**: whether each one loaded
 
 The admin token only ever goes into the sign-in form, never into a URL, so a leaked addon URL can stream but can't

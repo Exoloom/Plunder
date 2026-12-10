@@ -169,9 +169,10 @@ func (t *tracker) snapshot() ([]streamInfo, map[string]personInfo) {
 	for _, ls := range t.streams {
 		sent := ls.sent.Load()
 		live[strings.ToLower(ls.user)] += sent
-		if ls.head || ls.file == "" {
+		if ls.head {
 			continue
 		}
+		// File is empty while a cold torrent is still finding its metadata.
 		streams = append(streams, streamInfo{User: ls.user, InfoHash: ls.infoHash, File: ls.file, Size: ls.size,
 			Position: ls.offset + sent, Started: ls.started})
 	}
@@ -207,14 +208,19 @@ func clientIP(r *http.Request) string {
 
 // networkOf groups addresses into networks: IPv6 privacy addresses change every day or so within
 // a home's /64, and mobile carriers move phones around within a /24, so counting single addresses
-// would flag people who never shared anything.
+// would flag people who never shared anything. Loopback and private addresses are all the server's
+// own network: someone on the LAN, or a check run on the server itself.
 func networkOf(ip string) string {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil {
 		return ip
 	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() {
+		return "local"
+	}
 	bits := 64
-	if addr = addr.Unmap(); addr.Is4() {
+	if addr.Is4() {
 		bits = 24
 	}
 	prefix, _ := addr.Prefix(bits)

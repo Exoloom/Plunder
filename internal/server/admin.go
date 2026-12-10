@@ -156,9 +156,15 @@ type dashboardView struct {
 	Downloaded   string `json:"downloaded"` // since Plunder started
 	Uploaded     string `json:"uploaded"`
 
+	Ratio string `json:"ratio"` // uploaded / downloaded since start
+
 	Watching    int `json:"watching"` // people with a stream open
 	ActiveToday int `json:"activeToday"`
+	Streaming   int `json:"streaming"`
+	Idle        int `json:"idle"`
 	Seeding     int `json:"seeding"`
+	// Like "1 streaming · 2 seeding".
+	TorrentSummary string `json:"-"`
 
 	// The compose file: where people are managed, and whether its latest edit applied.
 	ComposeFile  string   `json:"composeFile,omitempty"`
@@ -173,9 +179,9 @@ type dashboardView struct {
 
 type playingRow struct {
 	Person   string `json:"person"`
-	Title    string `json:"title"`
+	Title    string `json:"title"` // empty while the torrent is still finding its metadata
 	Percent  int    `json:"percent"`
-	Position string `json:"position"`
+	Position string `json:"position"`      // how far Plunder has sent the file, a little ahead of playback
 	Speed    string `json:"downloadSpeed"` // of the torrent, from the swarm
 	Since    string `json:"since"`
 	Peers    int    `json:"peers"`
@@ -196,12 +202,17 @@ type personRow struct {
 type torrentRow struct {
 	Name    string `json:"name"`
 	Size    string `json:"size"`
-	Percent int    `json:"percent"`
+	Percent int    `json:"percent"` // of the torrent in the cache
 	State   string `json:"state"`
-	Peers   int    `json:"peers"`
-	Seeders int    `json:"seeders"`
-	Speed   string `json:"speed"`
-	Ratio   string `json:"ratio"`
+	// How long an idle torrent is kept for resuming, or a seeding one at most seeds for.
+	Left     string `json:"left,omitempty"`
+	LeftHelp string `json:"-"`
+	Peers    int    `json:"peers"`
+	Seeders  int    `json:"seeders"`
+	Speed    string `json:"speed"`
+	Ratio    string `json:"ratio"`
+	// The ratio at which a seeding torrent is removed; empty when seeding isn't limited by ratio.
+	RatioGoal string `json:"ratioGoal,omitempty"`
 }
 
 func (s *Server) dashboardView() dashboardView {
@@ -227,10 +238,15 @@ func (s *Server) dashboardView() dashboardView {
 		peers[t.InfoHash] = t.Peers
 		used += t.BytesCompleted
 		v.IncomingPeers += t.IncomingPeers
-		if t.State == "seeding" {
+		switch t.State {
+		case "streaming":
+			v.Streaming++
+		case "idle":
+			v.Idle++
+		case "seeding":
 			v.Seeding++
 		}
-		row := newTorrentRow(t)
+		row := s.newTorrentRow(t)
 		downRate, upRate := s.rates.rate(t.InfoHash, now, t.BytesRead, t.BytesWritten)
 		speeds[t.InfoHash] = humanRate(downRate)
 		row.Speed = "↓ " + humanRate(downRate) + " ↑ " + humanRate(upRate)
@@ -243,31 +259,46 @@ func (s *Server) dashboardView() dashboardView {
 	downRate, upRate := s.rates.rate("", now, down, up)
 	v.CacheUsed, v.Downloaded, v.Uploaded = humanBytes(used), humanBytes(down), humanBytes(up)
 	v.DownRate, v.UpRate = humanRate(downRate), humanRate(upRate)
+	v.Ratio = ratio(up, down)
+	var summary []string
+	for _, c := range []struct {
+		n    int
+		what string
+	}{{v.Streaming, "streaming"}, {v.Idle, "idle"}, {v.Seeding, "seeding"}} {
+		if c.n > 0 {
+			summary = append(summary, strconv.Itoa(c.n)+" "+c.what)
+		}
+	}
+	v.TorrentSummary = cmp.Or(strings.Join(summary, " · "), "cached for streaming")
 	if s.cfg.CacheSize > 0 {
 		v.CachePercent = int(min(100, used*100/s.cfg.CacheSize))
 	}
 
 	// A player opens several requests per video (probes, seeks): one row per person and file,
-	// showing the newest request, which is where playback is now.
+	// showing the newest request, which is where playback is now, and timed from the first.
 	newest := map[string]streamInfo{}
+	first := map[string]time.Time{}
 	for _, st := range streams {
 		key := st.User + "\x00" + st.InfoHash + "\x00" + st.File
 		if cur, ok := newest[key]; !ok || st.Started.After(cur.Started) {
 			newest[key] = st
 		}
+		if at, ok := first[key]; !ok || st.Started.Before(at) {
+			first[key] = st.Started
+		}
 	}
 	watching := map[string]bool{}
-	for _, st := range newest {
+	for key, st := range newest {
 		watching[strings.ToLower(st.User)] = true
 		row := playingRow{
-			Person:   st.User,
-			Title:    st.File,
-			Position: humanBytes(st.Position) + " of " + humanBytes(st.Size),
-			Speed:    cmp.Or(speeds[st.InfoHash], "–"),
-			Since:    shortDuration(now.Sub(st.Started)),
-			Peers:    peers[st.InfoHash],
+			Person: st.User,
+			Title:  st.File,
+			Speed:  cmp.Or(speeds[st.InfoHash], "–"),
+			Since:  shortDuration(now.Sub(first[key])),
+			Peers:  peers[st.InfoHash],
 		}
 		if st.Size > 0 {
+			row.Position = humanBytes(st.Position) + " of " + humanBytes(st.Size)
 			row.Percent = int(min(100, st.Position*100/st.Size))
 		}
 		v.Playing = append(v.Playing, row)
@@ -303,17 +334,23 @@ func (s *Server) dashboardView() dashboardView {
 		}
 		v.People = append(v.People, p)
 	}
+
+	// Scripts reading status.json get [] rather than null.
+	v.Playing = orEmpty(v.Playing)
+	v.People = orEmpty(v.People)
+	v.Torrents = orEmpty(v.Torrents)
+	v.Upstreams = orEmpty(v.Upstreams)
 	return v
 }
 
-func newTorrentRow(t engine.TorrentStatus) torrentRow {
+func (s *Server) newTorrentRow(t engine.TorrentStatus) torrentRow {
 	r := torrentRow{
 		Name:    t.Name,
 		Size:    humanBytes(t.Size),
 		State:   map[string]string{"streaming": "Streaming", "metadata": "Finding peers", "idle": "Idle", "seeding": "Seeding"}[t.State],
 		Peers:   t.Peers,
 		Seeders: t.Seeders,
-		Ratio:   "–",
+		Ratio:   ratio(t.BytesWritten, t.BytesRead),
 	}
 	if r.Name == "" {
 		r.Name = t.InfoHash
@@ -322,14 +359,57 @@ func newTorrentRow(t engine.TorrentStatus) torrentRow {
 	if t.Size > 0 {
 		r.Percent = int(t.BytesCompleted * 100 / t.Size)
 	}
-	if t.BytesRead > 0 {
-		r.Ratio = strconv.FormatFloat(float64(t.BytesWritten)/float64(t.BytesRead), 'f', 2, 64)
+
+	// The same rules as the engine's eviction: kept for IDLE_TIMEOUT after the last stream closes,
+	// then seeded until SEED_RATIO or SEED_TIME (counted from that same close), whichever is first.
+	c := s.cfg
+	idle := time.Duration(t.IdleSeconds) * time.Second
+	seeds := c.Upload && c.SeedRatio > 0
+	switch t.State {
+	case "idle":
+		r.Left = shortDuration(max(0, c.IdleTimeout-idle)) + " left"
+		if seeds {
+			r.LeftHelp = "Kept in case playback resumes, then it seeds."
+		} else {
+			r.LeftHelp = "Kept in case playback resumes, then it's removed."
+		}
+	case "seeding":
+		r.Left = "up to " + shortDuration(max(0, c.SeedTime-idle))
+		r.LeftHelp = "Seeds until its ratio reaches " + formatGoal(c.SeedRatio) +
+			" or " + shortDuration(c.SeedTime) + " after playback ended, whichever comes first."
+	}
+	if seeds && t.State != "metadata" {
+		r.RatioGoal = formatGoal(c.SeedRatio)
 	}
 	return r
 }
 
+// ratio is uploaded/downloaded with two decimals, or "–" before anything was downloaded.
+func ratio(up, down int64) string {
+	if down <= 0 {
+		return "–"
+	}
+	return formatRatio(float64(up) / float64(down))
+}
+
+func formatRatio(r float64) string {
+	return strconv.FormatFloat(r, 'f', 2, 64)
+}
+
+// formatGoal reads like "1.5": a setting, shown as it was written.
+func formatGoal(r float64) string {
+	return strconv.FormatFloat(r, 'f', -1, 64)
+}
+
+func orEmpty[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
 func stateOrder(state string) int {
-	return slices.Index([]string{"Streaming", "Finding peers", "Seeding", "Idle"}, state)
+	return slices.Index([]string{"Streaming", "Finding peers", "Idle", "Seeding"}, state)
 }
 
 // shortDuration reads like "45s", "12m", "3h" or "4d".
