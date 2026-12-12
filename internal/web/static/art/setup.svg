@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 800" preserveAspectRatio="xMidYMid slice" role="img" aria-labelledby="sw-title">
+  <!-- Theme: --ill-sky (zenith), --ill-haze (horizon), --ill-far (islands), --ill-ink (hull), --ill-sea (deep water), --ill-swell (waves), --ill-foam (spray), --ill-gold (sun and flags), --ill-paper (canvas). -->
+  <title id="sw-title">A two-masted ship setting out under full sail</title>
+  <defs>
+    <linearGradient id="sw-air" x2="0" y2="1"><stop stop-color="var(--ill-sky,#0b1933)"/><stop offset=".8" stop-color="var(--ill-haze,#448e96)"/><stop offset="1" stop-color="var(--ill-gold,#fabe5b)"/></linearGradient>
+    <linearGradient id="sw-water" x2="0" y2="1"><stop stop-color="var(--ill-swell,#218789)"/><stop offset=".65" stop-color="var(--ill-sea,#11344d)"/><stop offset="1" stop-color="var(--ill-sky,#0b1933)"/></linearGradient>
+    <linearGradient id="sw-canvas" x2=".84" y2=".28"><stop stop-color="var(--ill-gold,#fabe5b)"/><stop offset=".43" stop-color="var(--ill-paper,#fff0c8)"/><stop offset="1" stop-color="var(--ill-paper,#fff0c8)"/></linearGradient>
+    <radialGradient id="sw-dawn"><stop stop-color="var(--ill-paper,#fff0c8)"/><stop offset="1" stop-color="var(--ill-gold,#fabe5b)" stop-opacity="0"/></radialGradient>
+    <path id="sw-gull" d="M0 0q11-4 18 2 7-9 22-8Q26-4 19 8 11 1 0 0Z"/>
+    <path id="sw-wave" d="M0 17Q76 55 145 22T279 8q-61-8-126 26T0 17Z"/>
+  </defs>
+  <path fill="url(#sw-air)" d="M0 0h560v458H0z"/>
+  <circle cx="346" cy="415" r="245" fill="url(#sw-dawn)" opacity=".77"/>
+  <g fill="var(--ill-paper,#fff0c8)">
+    <path opacity=".11" d="M346 415 0 77v69zm0 0L101 0h42zm0 0L259 0h63zm0 0L438 0h24zm0 0L560 46v98zm0 0 214-193v28zm0 0L0 300v-32zm0 0L0 366v-16z"/>
+    <circle cx="346" cy="415" r="67"/>
+    <path opacity=".34" d="M560 207c-57-14-87 14-148 20-40 4-75 3-115 19 37-6 69-2 112-6 52-5 75-24 151-18zM0 162c81 0 84 14 150 25 41 7 82-1 116 6-100 31-179-16-266-14zm0 110c40-10 67 19 103 20l98 4q-63 7-96 4C51 295 30 277 0 284zm560 16c-45-2-75 26-121 28l-70 4q66 5 102-3t89-13zM0 338c53 2 74 13 140 17l-26 5-114-7zm560-3-99 18-46 6 79-2 66-8z"/>
+    <path opacity=".47" d="M49 218q50 11 119 6-64 9-119-6zm286 40 95-9-56 10zm135-77 90-18-36 11zM0 311l79 3-29 3zm392 22 107-7-31 6z"/>
+  </g>
+  <g fill="none" stroke="var(--ill-foam,#9aebd9)" stroke-linecap="round">
+    <path d="M-6 202c83-4 129 65 211 36 29-10 30-32 13-34-12-1-18 17-2 18m61-60c108-24 152-79 209-45 21 13 5 40-12 30-12-7-3-20 6-15m-79 150c68-10 101-64 173-34" opacity=".58" stroke-width="2"/>
+    <path d="M-4 225c56 0 100 48 170 29m127-84q54-9 117-43m12 164q34-9 70-28" opacity=".45"/>
+  </g>
+  <g fill="var(--ill-ink,#071c31)"><use href="#sw-gull" transform="translate(356 277) rotate(6)"/><use href="#sw-gull" transform="translate(400 256) scale(.66)"/><use href="#sw-gull" transform="translate(413 286) scale(.48)"/><use href="#sw-gull" transform="translate(96 337) scale(.72)"/><use href="#sw-gull" transform="translate(132 320) scale(.5)"/></g>
+  <path fill="var(--ill-far,#2b566e)" d="m0 391 23-5 49 15 33 21 49 4 41 29H0zm560 3-45 9-24 14-22-2-28 18-47 21h166z"/>
+  <path fill="var(--ill-sea,#11344d)" d="m0 411 40 8 26 12 38 3 35 21H0zm560 3-27 4-42 20-24 3-29 14h122z"/>
+  <path fill="url(#sw-water)" d="M0 451h560v349H0z"/>
+  <path fill="var(--ill-foam,#9aebd9)" d="M0 451h560l-123 3H78zm58 10 119-4-48 5zm350 1 115-4-62 6z"/>
+  <path fill="var(--ill-sea,#11344d)" d="M0 463q30-11 106-1t137 4q104 14 167 2c44-8 104-14 150 2v38H0z"/>
+  <!-- Fore and main masts, stays and trailing pennants -->
+  <g fill="none" stroke="var(--ill-ink,#071c31)" stroke-linecap="round">
+    <path d="M239 274l22 178m52-149 17 147m41-11 63-28" stroke-width="5"/>
+    <path d="m144 441 95-157 75 29 111 103-45 24m-65-126-40 138m-36-168 76 161m-76-161-42 166m117-137 72 119m-107-15-99 24m76-10 69-38m-82-80 69 36" stroke-width="1.6"/>
+    <path d="m185 314 86-9m-105 60 125-14m-11-8 64-9m-68 50 91-11" stroke-width="4"/>
+  </g>
+  <path fill="var(--ill-gold,#fabe5b)" d="M239 276c-19-9-40 14-75 4l16 11-17 11c29 6 51-17 78-8zm74 29c-18-5-27 8-47 5l11 6-7 9c15 2 30-12 45-7z"/>
+  <path fill="var(--ill-paper,#fff0c8)" d="m238 270 3 4-2 4-4-3zm75 29 3 4-3 3-4-3z"/>
+  <!-- Canvas panels, ochre hems and subtle seams -->
+  <path fill="var(--ill-gold,#fabe5b)" d="M330 332q30 55 77 80-29-2-58 11 18-31-19-91z"/>
+  <path fill="var(--ill-paper,#fff0c8)" d="M343 353q32 40 64 59-22-4-47 2 4-20-17-61z"/>
+  <path fill="url(#sw-canvas)" d="M286 345l54-8q21 13 18 35-30-8-63 4 5-15-9-31zm-1 40 77-9q23 19 11 50-39-11-82 7 13-26-6-48z"/>
+  <path fill="var(--ill-gold,#fabe5b)" d="M295 376q27-16 63-4-37-4-63 4zm-4 57q41-22 82-7-45-5-82 7z"/>
+  <path fill="url(#sw-canvas)" d="M191 316l74-9q24 13 19 42-49-9-95 10 13-21 2-43zm-18 50 111-12q31 25 14 77-59-22-129 3 18-30 4-68z"/>
+  <path fill="var(--ill-gold,#fabe5b)" d="M189 359q44-25 95-10-47-5-95 10zm-20 75q58-31 129-3c-53-10-85-7-129 3z"/>
+  <path fill="none" stroke="var(--ill-gold,#fabe5b)" stroke-width="1.5" opacity=".65" d="M217 314q12 18 4 34m22-37q19 15 10 34m-49 18q13 28 1 60m29-64q20 25 8 60m19-62q28 25 11 66m40-81q12 14 10 26m-3 13q18 17 9 42m15-45q21 16 11 44"/>
+  <path fill="var(--ill-swell,#218789)" d="m240 374 5 16 17 3-16 6-3 15-6-15-16-3 15-6z"/>
+  <path fill="var(--ill-sea,#11344d)" d="m240 374 1 21 4-5zm22 19-21 2 5 4zm-19 21-2-19-4 4zm-22-18 20-1-5-5z"/>
+  <!-- Hull -->
+  <path fill="var(--ill-ink,#071c31)" d="m137 430 74 7 9 10 88-3 23-10 70-10q-11 37-45 61l-172 3q-31-19-47-58z"/>
+  <path fill="var(--ill-sea,#11344d)" d="M152 447q110 37 237-4l-10 13q-109 34-215 7z"/>
+  <path fill="var(--ill-gold,#fabe5b)" d="m136 430 76 7 10 9 85-3 22-10 72-11-2 5-69 11-21 9-88 4-11-9-71-7zm14 16q113 34 242-8l-3 6q-112 39-236 7z"/>
+  <g fill="var(--ill-paper,#fff0c8)"><circle cx="191" cy="462" r="3"/><circle cx="214" cy="467" r="3"/><circle cx="237" cy="469" r="3"/><circle cx="260" cy="470" r="3"/><circle cx="283" cy="469" r="3"/><circle cx="306" cy="466" r="3"/><circle cx="329" cy="462" r="3"/><circle cx="352" cy="456" r="3"/></g>
+  <!-- Breaking waves and foam -->
+  <path fill="var(--ill-foam,#9aebd9)" d="M0 467c74-13 148 24 231 7-34 22-153-6-231 5zm286 6c78 1 85-14 127-16s78 20 147 12v13l-223 13z"/>
+  <path fill="var(--ill-swell,#218789)" d="M0 491c89-33 191 6 267-9s108-29 173-18 84 18 120 11v54H0z"/>
+  <path fill="var(--ill-paper,#fff0c8)" d="M89 456q22 15 66 10l-18-14q34 24 84 25c-45 6-85 0-132-21zm169 24c43-4 75-20 103-35l-7 11 28-15-12 14q23-6 42-27l-6 15q14-3 32-19-16 28-34 34 51 9 98 28-89-23-120-17l19 9c-48-13-86 7-143 2z"/>
+  <g fill="var(--ill-paper,#fff0c8)"><circle cx="436" cy="417" r="3.5"/><circle cx="453" cy="421" r="2"/><circle cx="423" cy="440" r="3"/><circle cx="447" cy="444" r="4"/><circle cx="121" cy="446" r="2"/><circle cx="110" cy="433" r="4"/></g>
+  <g fill="var(--ill-sea,#11344d)"><use href="#sw-wave" transform="translate(-45 509) scale(1.48 1)"/><use href="#sw-wave" transform="translate(301 502) scale(1.2 .88)"/><use href="#sw-wave" transform="translate(-14 595) scale(2.36 1.33)"/></g>
+  <g fill="var(--ill-foam,#9aebd9)" opacity=".62"><use href="#sw-wave" transform="translate(-72 475) scale(1.34 .58)"/><use href="#sw-wave" transform="translate(166 486) scale(1.4 .52)"/><use href="#sw-wave" transform="translate(380 504) scale(.85 .49)"/></g>
+  <g fill="var(--ill-swell,#218789)"><use href="#sw-wave" transform="translate(56 544) scale(1.61 1.08)"/><use href="#sw-wave" transform="translate(340 563) scale(.96 .66)"/><use href="#sw-wave" transform="translate(-86 600) scale(1.1 .72)"/></g>
+  <path fill="var(--ill-ink,#071c31)" opacity=".56" d="M0 654c94-2 152 51 269 29s189-59 291-18v35c-110-36-195-5-277 9S104 664 0 675zm0 69q108 34 209 11t190 2 161-3v67H0z"/>
+</svg>

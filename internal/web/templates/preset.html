@@ -1,0 +1,15 @@
+{{define "content"}}{{$d := .D}}
+<a class="crumb" href="/admin/presets">{{icon "back" "sm"}} Presets</a>
+<header class="page-head"><div><h1>{{if $d.New}}Add preset{{else}}{{$d.P.Name}}{{end}}</h1>{{if not $d.New}}<p>{{plural $d.Users "user" "users"}}</p>{{end}}</div>
+{{if not $d.New}}<div class="actions"><a class="btn destructive compact" href="/admin/presets/{{$d.P.ID}}/delete" hx-get="/admin/presets/{{$d.P.ID}}/delete" hx-target="#dialogs">{{icon "trash" "sm"}}Delete preset</a></div>{{end}}</header>
+<form class="card preset-form" method="post" action="{{if $d.New}}/admin/presets{{else}}/admin/presets/{{$d.P.ID}}{{end}}" novalidate>
+{{if $d.Errors}}<div class="pad pad-bottom-0"><div class="flash bad" role="alert">{{icon "alert"}}<div>Fix the marked fields. Nothing saved.</div></div></div>{{end}}
+<div class="form-grid pad">
+<div class="field"><label for="pname">Name</label><input id="pname" name="name" required maxlength="60" value="{{$d.P.Name}}"{{with index $d.Errors "name"}} aria-invalid="true" aria-describedby="pname-error"{{end}}>{{template "ferr" dict "id" "pname" "msg" (index $d.Errors "name")}}</div>
+<div class="field"><span class="label">Default</span><label class="check"><input type="checkbox" name="default" value="1"{{if $d.P.IsDefault}} checked{{end}}> Preselect for new users</label></div>
+</div>
+<div class="card-head tight-head"><h2>Limits</h2></div>
+{{template "limits" $d.Editor}}
+<footer class="card-foot"><span></span><div class="actions"><a class="btn ghost" href="/admin/presets">Cancel</a><button type="submit" class="primary">{{if $d.New}}Add preset{{else}}Save preset{{end}}</button></div></footer>
+</form>
+{{end}}

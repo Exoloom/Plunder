@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
@@ -29,8 +28,6 @@ type streamMeter struct {
 	stalled time.Duration
 	// Set by the caller; called when a stall ends, with its duration.
 	onStall func(time.Duration)
-	// Set by the caller; also counts bytes sent, for readers on other goroutines (the dashboard).
-	live *atomic.Int64
 }
 
 func newStreamMeter(start time.Time) *streamMeter { return &streamMeter{start: start} }
@@ -64,9 +61,6 @@ func (w *meteredWriter) Write(b []byte) (int, error) {
 	}
 	n, err := w.ResponseWriter.Write(b)
 	w.m.sent += int64(n)
-	if w.m.live != nil {
-		w.m.live.Add(int64(n))
-	}
 	return n, err
 }
 

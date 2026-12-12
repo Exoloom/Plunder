@@ -1,0 +1,15 @@
+{{define "content"}}{{$d := .D}}
+<a class="crumb" href="/admin/upstreams">{{icon "back" "sm"}} Upstreams</a>
+<header class="page-head"><h1>{{if $d.New}}Add upstream{{else}}{{$d.Name}}{{end}}</h1></header>
+<form class="card narrow-card" method="post" action="{{if $d.New}}/admin/upstreams{{else}}/admin/upstreams/{{$d.U.ID}}{{end}}" novalidate>
+{{template "default-submit" "save"}}
+<div class="pad stack">
+<div class="field"><label for="url">Manifest URL</label><input id="url" name="url" type="url" inputmode="url" autocomplete="off" placeholder="https://torrentio.strem.fun/manifest.json" value="{{index $d.Form "url"}}" aria-describedby="url-help{{with index $d.Errors "url"}} url-error{{end}}"{{with index $d.Errors "url"}} aria-invalid="true"{{end}}><small id="url-help">stremio:// or https://</small>{{template "ferr" dict "id" "url" "msg" (index $d.Errors "url")}}</div>
+<div class="field"><label for="label">Label <span class="quiet">(optional)</span></label><input id="label" name="label" maxlength="60" value="{{index $d.Form "label"}}"></div>
+{{if not $d.New}}<label class="check"><input type="checkbox" class="switch" role="switch" name="enabled"{{if index $d.Form "enabled"}} checked{{end}}> Enabled</label>{{end}}
+<div class="actions"><button type="submit" name="action" value="test" class="compact" hx-post="/admin/upstreams/probe" hx-target="#probe-result" hx-include="closest form" data-pending="Testing…">Test</button>{{template "pending"}}</div>
+<div id="probe-result" aria-live="polite">{{template "probe" $d.Probe}}</div>
+</div>
+<footer class="card-foot"><span class="help">{{if $d.Force}}Test failed.{{end}}</span><div class="actions"><a class="btn ghost" href="/admin/upstreams">Cancel</a>{{if $d.Force}}<button type="submit" name="action" value="force" class="destructive">Add anyway</button>{{end}}<button type="submit" name="action" value="save" class="primary">{{if $d.New}}Test and add{{else}}Save upstream{{end}}</button></div></footer>
+</form>
+{{end}}

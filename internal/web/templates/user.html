@@ -1,0 +1,55 @@
+{{define "content"}}{{$d := .D}}{{$u := $d.U}}
+<a class="crumb" href="/admin/users">{{icon "back" "sm"}} Users</a>
+<header class="page-head"><div class="identity"><span aria-hidden="true" class="avatar {{tint $u.ID}} large">{{initial $u.Name}}</span><div><div class="row wrap-row"><h1>{{$u.Name}}</h1>{{template "status" $d.Status}}</div><small class="muted">Added {{date $u.CreatedAt}} · {{with $u.JoinedAt}}Joined {{date (deref .)}}{{else}}Not joined yet{{end}} · {{with $u.ExpiresAt}}Expires {{datetime (deref .)}}{{else}}No expiry{{end}}</small></div></div>
+<div class="actions">{{if $u.Joined}}<a href="#install" class="btn">{{icon "link"}}Install link</a>{{end}}<details class="menu" name="actions"><summary class="btn ghost square" aria-label="Actions for {{$u.Name}}">{{icon "more"}}</summary><div class="menu-panel">
+{{if $u.Disabled}}<form method="post" action="/admin/users/{{$u.ID}}/enable"><button type="submit">Enable user</button></form>{{else}}<a class="error" href="/admin/users/{{$u.ID}}/disable" hx-get="/admin/users/{{$u.ID}}/disable" hx-target="#dialogs">Disable user</a>{{end}}
+<a class="error" href="/admin/users/{{$u.ID}}/delete" hx-get="/admin/users/{{$u.ID}}/delete" hx-target="#dialogs">Delete user</a>
+</div></details></div></header>
+{{if and $u.InviteCode (not $u.Joined)}}{{template "invite-card" dict "d" $d "hero" true}}{{end}}
+<div class="editor">
+<div class="stack">
+{{template "limits-card" $d}}
+<section class="card" id="history"><div class="card-head"><h2>Recent playback</h2>{{if $d.Playbacks}}<a class="btn ghost compact" href="/admin/stats?user={{$u.ID}}&amp;range=90d#history">View all {{icon "next" "sm"}}</a>{{end}}</div>
+{{if $d.Playbacks}}<table role="table" aria-label="Recent playback" class="responsive bounded">
+<thead><tr><th scope="col">File</th><th scope="col">Ended</th><th scope="col">Served</th><th scope="col">First byte</th><th scope="col">Stalls</th></tr></thead>
+<tbody>{{range $d.Playbacks}}<tr><td><div class="file"><strong>{{or .FileName .TorrentName}}</strong>{{if and .FileName .TorrentName}}<small>{{.TorrentName}}</small>{{end}}</div></td><td data-label="Ended">{{when .EndedAt}}</td><td data-label="Served" class="num">{{size .BytesSent}}</td><td data-label="First byte" class="num">{{secs .FirstByte}}</td><td data-label="Stalls" class="num">{{.Stalls}}</td></tr>{{end}}</tbody>
+</table>{{else}}<p class="empty">Nothing played yet</p>{{end}}
+</section>
+</div>
+<aside class="stack" aria-label="{{$u.Name}}’s account">
+{{if and $u.InviteCode $u.Joined}}{{template "invite-card" dict "d" $d "hero" false}}{{end}}
+<section class="card pad flow" id="usage"><div class="split"><h2>Usage</h2><span class="badge">{{if eq $d.Period "day"}}Today{{else if eq $d.Period "week"}}This week{{else}}{{$d.Start.Format "January"}}{{end}}</span></div>
+{{if $d.Quota}}<div class="value">{{size $d.Used}} <small>/ {{size $d.Quota}}</small></div>
+<div class="track {{meter $d.Used $d.Quota}}" role="meter" aria-label="Data quota used" aria-valuenow="{{pct $d.Used $d.Quota}}" aria-valuemin="0" aria-valuemax="100" aria-valuetext="{{size $d.Used}} of {{size $d.Quota}}"><span style="width:{{pct $d.Used $d.Quota}}%"></span></div>
+<div class="split"><small>{{if ge $d.Used $d.Quota}}Quota used up{{else}}{{size $d.Left}} left{{end}}</small><small>Resets {{date $d.End}}</small></div>
+{{else}}<div class="value">{{size $d.Used}}</div><small>Unlimited · since {{date $d.Start}}</small>{{end}}
+<div class="divider"><div class="split line"><span class="muted">Active streams</span><strong class="num">{{$d.Streams}} / {{$d.MaxStreams}}</strong></div><div class="split"><span class="muted">Active torrents</span><strong class="num">{{$d.Torrents}} / {{$d.MaxTorrents}}</strong></div></div>
+</section>
+{{if $u.Joined}}<section class="card pad flow" id="install"><h2>Install link</h2><p class="help">Private to {{$u.Name}}</p>
+{{template "copy" dict "id" "install-link" "label" (printf "%s’s private install link" $u.Name) "value" $d.InstallURL "button" "Copy install link"}}
+<a class="btn wide ghost" href="/admin/users/{{$u.ID}}/token" hx-get="/admin/users/{{$u.ID}}/token" hx-target="#dialogs">{{icon "refresh"}}New install link</a>
+<div class="divider flow pad-top">
+{{template "new-invite" dict "id" $u.ID "label" "Send new invite link" "icon" "mail"}}</div></section>{{end}}
+<form class="card pad flow" id="profile" method="post" action="/admin/users/{{$u.ID}}/profile" novalidate><h2>Profile</h2>
+{{if $d.ProfileErr}}<div class="flash bad" role="alert">{{icon "alert"}}<div>Fix the marked fields.</div></div>{{end}}
+{{template "profile-fields" $d}}
+<button type="submit" class="wide">Save profile</button></form>
+</aside>
+</div>
+{{end}}
+{{define "invite-card"}}{{$d := .d}}{{$u := $d.U}}<section class="card invite-card{{if not $d.InviteGone}} open{{end}}{{if .hero}} invite-hero{{else}} pad{{end}}" id="invite" aria-labelledby="invite-title">
+<div class="flow{{if .hero}} pad{{end}}"><div class="split"><h2 id="invite-title">{{if $u.Joined}}New invite link{{else}}Invite link{{end}}</h2>{{if $d.InviteGone}}<span class="status warning">Expired</span>{{else}}<span class="status info">Not used yet</span>{{end}}</div>
+{{if $d.InviteGone}}<p class="muted">Expired {{datetime (deref $u.InviteExpiresAt)}}</p>
+{{else}}<p>Send this to {{$u.Name}}. Works once, {{with $u.InviteExpiresAt}}expires {{datetime (deref .)}}{{else}}never expires{{end}}.</p>
+{{with $d.InviteBlocked}}<div class="flash warning" role="note">{{icon "alert"}}<div>{{.}}</div></div>{{end}}
+{{template "copy" dict "id" "invite-link" "label" (printf "Invite link for %s" $u.Name) "value" $d.InviteURL "button" "Copy invite link" "text" (and .hero "Copy link")}}{{end}}</div>
+{{if .hero}}<div class="pad flow invite-side">{{template "new-invite" dict "id" $u.ID "label" "New invite link" "primary" $d.InviteGone}}</div>{{end}}
+</section>{{end}}
+{{define "limits-card"}}<form id="limits" class="card" method="post" action="/admin/users/{{.U.ID}}/limits" aria-labelledby="limits-title" novalidate>
+{{template "default-submit" "save"}}
+<div class="card-head"><h2 id="limits-title">Limits</h2></div>
+{{if .Editor.ErrSummary}}<div class="inset"><div class="flash bad" role="alert">{{icon "alert"}}<div>Fix the marked limits. Nothing saved.</div></div></div>{{end}}
+<div class="split preset-picker"><label for="preset" class="label">Limit preset</label><div class="actions">{{template "preset-select" dict "id" "preset" "presets" .Presets "cur" .PresetID "preview" (printf "/admin/users/%d/limits" .U.ID)}}<button type="submit" name="action" value="preview" class="ghost compact no-js-only">Preview</button></div></div>
+{{template "limits" .Editor}}
+<footer class="card-foot"><span class="help" data-override-count>{{plural .Editor.Overrides "custom limit" "custom limits"}}</span><div class="actions"><a class="btn ghost" href="/admin/users/{{.U.ID}}#limits">Cancel</a><button type="submit" class="primary" name="action" value="save">Save limits</button></div></footer>
+</form>{{end}}
