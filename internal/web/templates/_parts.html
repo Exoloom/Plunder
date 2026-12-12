@@ -1,0 +1,73 @@
+{{define "ferr"}}{{if .msg}}<p class="field-error" id="{{.id}}-error">{{.msg}}</p>{{end}}{{end}}
+
+{{define "copy"}}<div class="copy"><input readonly id="{{.id}}" aria-label="{{.label}}" value="{{.value}}" data-select>{{if .text}}<button type="button" class="primary js-only" data-copy="{{.id}}">{{icon "copy"}}{{.text}}</button>{{else}}<button type="button" class="square js-only" data-copy="{{.id}}" aria-label="{{.button}}" title="{{.button}}">{{icon "copy"}}</button>{{end}}</div>
+<p class="help copy-status" data-copy-status="{{.id}}" role="status"></p>{{end}}
+
+{{define "probe"}}{{with .}}{{if .Err}}<div class="flash bad" role="alert">{{icon "alert"}}<div>{{.Err}}</div></div>
+{{else}}<div class="flash {{if eq .P2P 0}}warning{{else}}ok{{end}}" role="status">{{if eq .P2P 0}}{{icon "alert"}}{{else}}{{icon "check"}}{{end}}<div class="flow tight">
+<div><strong>{{if .Name}}{{.Name}}{{else}}Addon{{end}}</strong>{{if .Types}} · {{range $i, $t := .Types}}{{if $i}}, {{end}}{{$t}}{{end}}{{end}}</div>
+<div>{{if eq .Streams 0}}No streams for the test title.{{else}}{{.P2P}} of {{plural .Streams "stream" "streams"}} usable · {{secs .Latency}}{{end}}</div>
+</div></div>{{end}}{{end}}{{end}}
+
+{{define "gluetun"}}{{with .}}{{if .Err}}<div class="flash bad" role="alert">{{icon "alert"}}<div>{{.Err}}</div></div>{{else}}<div class="flash ok" role="status">{{icon "check"}}<div>Forwarding port <strong class="num">{{.Port}}</strong></div></div>{{end}}{{end}}{{end}}
+
+{{define "status"}}<span class="status {{.Class}}">{{.Label}}</span>{{end}}
+
+{{define "chart"}}<figure class="chart">{{if .Empty}}<p class="chart-empty muted">{{.Empty}}</p>{{else}}
+<div class="plot"><div class="y-axis" aria-hidden="true">{{range .YLabels}}<span>{{.}}</span>{{end}}</div>
+<svg role="img" aria-labelledby="{{.ID}}-title {{.ID}}-desc" viewBox="0 0 600 200" preserveAspectRatio="none"><title id="{{.ID}}-title">{{.Title}}</title><desc id="{{.ID}}-desc">{{.Desc}}</desc>
+<defs><linearGradient id="{{.ID}}-shade" x1="0" x2="0" y1="0" y2="1" class="teal"><stop stop-color="currentColor" style="stop-opacity:var(--chart-fill)"/><stop offset="1" stop-color="currentColor" stop-opacity=".01"/></linearGradient></defs>
+<path class="chart-grid" d="{{.Grid}}"/>
+{{range .Bars}}<rect class="bar {{.Class}}" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}"/>{{end}}
+{{range .Paths}}{{if .Fill}}<path fill="url(#{{$.ID}}-shade)" d="{{.D}}"/>{{else}}<path class="{{.Class}}" d="{{.D}}"/>{{end}}{{end}}
+</svg>
+<div class="x-axis" aria-hidden="true">{{range .XLabels}}<span>{{.}}</span>{{end}}</div></div>{{end}}
+</figure>{{end}}
+
+{{define "chart-data"}}{{if .Table}}<details class="chart-data inset"><summary class="btn ghost compact">Show data</summary><div class="table-scroll"><table aria-label="{{.Title}}"><thead><tr>{{range .TableHead}}<th scope="col">{{.}}</th>{{end}}</tr></thead><tbody>{{range .Table}}<tr><td>{{.At}}</td>{{range .Vals}}<td class="end">{{.}}</td>{{end}}</tr>{{end}}</tbody></table></div></details>{{end}}{{end}}
+
+{{define "legend"}}<div class="legend inset">{{range .}}<span class="row">{{if .Glyph}}<span class="{{.Class}}">{{icon .Glyph "sm"}}</span>{{else}}<span class="swatch {{.Class}}" aria-hidden="true"></span>{{end}}{{.Name}}{{if .Now}} <strong class="num">{{.Now}}</strong>{{end}}</span>{{end}}</div>{{end}}
+
+{{define "limits"}}{{$e := .}}
+<div class="divided divider">
+{{range .Fields}}<div class="limit" role="group" aria-labelledby="lim-{{.Key}}-label">
+<div><strong id="lim-{{.Key}}-label">{{.Label}}</strong>
+{{if not $e.Preset}}<div class="help">{{if $e.BaseName}}Preset: {{.Inherited}}{{else}}No preset: {{.Inherited}}{{end}}</div>{{end}}
+{{if and .Select (not $e.HasQuota)}}<div class="help">Needs a data quota</div>{{end}}</div>
+<div class="segment"><label><input class="sr-only" type="radio" name="{{.Key}}_mode" value="inherit"{{if not .Custom}} checked{{end}}>{{if $e.Preset}}{{if .Select}}Default{{else}}Unlimited{{end}}{{else}}Inherit{{end}}</label><label><input class="sr-only custom" type="radio" name="{{.Key}}_mode" value="custom"{{if .Custom}} checked{{end}}>{{if $e.Preset}}Set{{else}}Custom{{end}}</label></div>
+<span class="readout num">{{.Inherited}}</span>
+{{if .Select}}<select class="override" name="{{.Key}}" aria-label="Custom {{.Label}}"><option value="day"{{if eq .Value "day"}} selected{{end}}>Day</option><option value="week"{{if eq .Value "week"}} selected{{end}}>Week</option><option value="month"{{if eq .Value "month"}} selected{{end}}>Month</option></select>
+{{else}}<label class="unit override"><input type="number" name="{{.Key}}" inputmode="{{if .Integer}}numeric{{else}}decimal{{end}}" min="{{if .Integer}}1{{else}}0.01{{end}}" step="{{if .Integer}}1{{else}}any{{end}}" value="{{.Value}}" aria-label="Custom {{.Label}}{{if .Unit}} in {{.Unit}}{{end}}"{{if .Err}} aria-invalid="true" aria-describedby="lim-{{.Key}}-error"{{end}}>{{if .Unit}}<span>{{.Unit}}</span>{{end}}</label>{{end}}
+{{template "ferr" dict "id" (printf "lim-%s" .Key) "msg" .Err}}
+</div>
+{{end}}{{with .Upstreams}}<div class="limit" role="group" aria-labelledby="lim-up-label">
+<div><strong id="lim-up-label">Allowed upstreams</strong>
+{{if not $e.Preset}}<div class="help">{{if $e.BaseName}}Preset: {{.Inherited}}{{else}}No preset: all{{end}}</div>{{end}}</div>
+{{if $e.Preset}}<div class="segment"><label><input class="sr-only" type="radio" name="upstreams_scope" value="all"{{if not .Custom}} checked{{end}}>All</label><label><input class="sr-only custom" type="radio" name="upstreams_scope" value="selected"{{if .Custom}} checked{{end}}>Selected</label></div>
+<span class="readout">All upstreams</span>
+<div class="override sources">{{template "upstream-checks" .}}</div>
+{{else}}<div class="segment"><label><input class="sr-only" type="radio" name="upstreams_mode" value="inherit"{{if not .Custom}} checked{{end}}>Inherit</label><label><input class="sr-only custom" type="radio" name="upstreams_mode" value="custom"{{if .Custom}} checked{{end}}>Custom</label></div>
+<span class="readout">{{.Inherited}}</span>
+<div class="override sources scoped"><div class="segment"><label><input class="sr-only" type="radio" name="upstreams_scope" value="all"{{if .All}} checked{{end}}>All</label><label><input class="sr-only" type="radio" name="upstreams_scope" value="selected"{{if not .All}} checked{{end}}>Selected</label></div>
+<div class="checks">{{template "upstream-checks" .}}</div></div>{{end}}
+{{template "ferr" dict "id" "lim-upstreams" "msg" .Err}}
+</div>{{end}}
+</div>{{end}}
+
+{{define "upstream-checks"}}<fieldset class="checklist"><legend class="sr-only">Allowed upstreams</legend>{{range .Choices}}<label class="check"><input type="checkbox" name="upstream" value="{{.ID}}"{{if .Checked}} checked{{end}}> {{.Name}}{{if .Disabled}} <span class="badge">Disabled</span>{{end}}</label>{{else}}<p class="help">No upstreams. <a href="/admin/upstreams/new">Add one</a></p>{{end}}</fieldset>{{end}}
+
+{{define "preset-select"}}<select id="{{.id}}" name="preset"{{if .preview}} hx-post="{{.preview}}" hx-trigger="change" hx-target="#limits" hx-swap="outerHTML" hx-vals='{"action":"preview"}' hx-include="closest form"{{end}}><option value="0">None</option>{{$cur := .cur}}{{range .presets}}<option value="{{.ID}}"{{if eq .ID $cur}} selected{{end}}>{{.Name}}{{if .IsDefault}} (default){{end}}</option>{{end}}</select>{{end}}
+
+{{define "pending"}}<span class="pending help" aria-live="polite"></span>{{end}}
+
+{{define "profile-fields"}}<div class="field"><label for="name">Name</label><input id="name" name="name" required maxlength="80" autocomplete="off" value="{{index .Profile "name"}}"{{with index .ProfileErr "name"}} aria-invalid="true" aria-describedby="name-error"{{end}}>{{template "ferr" dict "id" "name" "msg" (index .ProfileErr "name")}}</div>
+<div class="field"><label for="expires">Account expires <span class="quiet">(optional)</span></label><input id="expires" name="expires" type="datetime-local" value="{{index .Profile "expires"}}" aria-describedby="expires-help{{with index .ProfileErr "expires"}} expires-error{{end}}"{{with index .ProfileErr "expires"}} aria-invalid="true"{{end}}><small id="expires-help">{{zone}} time</small>{{template "ferr" dict "id" "expires" "msg" (index .ProfileErr "expires")}}</div>
+<div class="field"><label for="notes">Admin notes <span class="quiet">(optional)</span></label><textarea id="notes" name="notes">{{index .Profile "notes"}}</textarea></div>{{end}}
+
+{{define "invite-days"}}{{$id := .id}}{{$cur := .cur}}<div class="field"><label for="{{$id}}">{{.label}}</label><select id="{{$id}}" name="days"{{if .help}} aria-describedby="{{$id}}-help{{if .err}} {{$id}}-error{{end}}"{{end}}{{if .err}} aria-invalid="true"{{end}}>{{range inviteDays}}<option value="{{.Value}}"{{if eq .Value $cur}} selected{{end}}>{{.Label}}</option>{{end}}</select>{{with .help}}<small id="{{$id}}-help">{{.}}</small>{{end}}{{template "ferr" dict "id" $id "msg" .err}}</div>{{end}}
+
+{{define "new-invite"}}<form class="new-invite" method="get" action="/admin/users/{{.id}}/invite" hx-get="/admin/users/{{.id}}/invite" hx-target="#dialogs">
+{{template "invite-days" dict "id" "invite-days" "label" "Valid for" "cur" "7"}}
+<button type="submit" class="{{if .primary}}primary{{else}}ghost{{end}}">{{icon (or .icon "refresh")}}{{.label}}</button></form>{{end}}
+
+{{define "default-submit"}}<button type="submit" name="action" value="{{.}}" class="default-submit" tabindex="-1" aria-hidden="true">{{.}}</button>{{end}}

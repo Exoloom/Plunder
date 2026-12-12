@@ -1,0 +1,8 @@
+{{define "content"}}
+<section class="card public-card stack center" aria-labelledby="restart-title" data-restart-wait="/admin/" hx-get="/health" hx-trigger="every 1s" hx-swap="none">
+<h1 id="restart-title" class="landing-title">Restarting…</h1>
+<p class="help" role="status" data-restart-status>Waiting for Plunder</p>
+<meta http-equiv="refresh" content="30;url=/admin/">
+<noscript><a class="btn" href="/admin/">Dashboard</a></noscript>
+</section>
+{{end}}

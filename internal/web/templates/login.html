@@ -1,0 +1,21 @@
+{{define "main"}}<main class="auth-split" id="content">
+<div class="auth-art" aria-hidden="true">{{art "login-A"}}</div>
+<div class="auth-pane">{{template "watermark"}}
+<div class="public-inner login">{{template "brand" ""}}
+{{template "inline-flash" .}}
+{{template "content" .}}
+</div></div>
+</main>{{end}}
+{{define "content"}}{{$d := .D}}
+<section class="card public-card stack" aria-labelledby="login-title">
+<h1 id="login-title" class="login-title">Sign in</h1>
+{{with $d.Error}}<div class="flash bad" role="alert" id="login-error">{{icon "alert"}}<div>{{.}}</div></div>{{end}}
+<form method="post" action="/login" class="stack">
+<input type="hidden" name="next" value="{{$d.Next}}">
+<div class="field"><label for="username">Username</label><input id="username" name="username" autocomplete="username" required value="{{$d.Username}}"{{if not $d.Username}} autofocus{{end}}{{if $d.Error}} aria-describedby="login-error"{{end}}></div>
+<div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required{{if $d.Username}} autofocus{{end}}></div>
+<button type="submit" class="primary wide">Sign in</button>
+</form>
+<details class="recovery"><summary>Forgot password?</summary><p class="help">Run <code>plunder set-password</code> (Docker: <code>docker exec -it plunder /plunder set-password</code>)</p></details>
+</section>
+{{end}}

@@ -1,5 +1,6 @@
 # Plunder behind your existing gluetun container: all BitTorrent and upstream-addon traffic goes
-# through the VPN. Fill in the values below, then: docker compose up -d
+# through the VPN. Start it with: docker compose up -d
+# Then open http://<your-server>:8080/ to set up the admin account, upstream addons and users.
 #
 # Plunder joins gluetun's network, so it can't publish ports itself. Add Plunder's port to the
 # `ports:` of your gluetun container and recreate it:
@@ -7,51 +8,23 @@
 #   ports:
 #     - 8080:8080   # Plunder
 #
+# To use gluetun's forwarded port for peers (much faster starts), enter http://127.0.0.1:8000 as
+# the gluetun control URL in Plunder's settings, plus an API key allowed to GET /v1/portforward.
+#
 # No gluetun yet? Use docker-compose.gluetun.yml from the examples folder, which runs both.
 
 services:
   plunder:
     image: ghcr.io/exoloom/plunder:latest
     container_name: plunder
-    network_mode: container:gluetun # the name of your gluetun container
-    environment:
-      # How your devices reach Plunder: a LAN address, or your HTTPS reverse proxy. Not localhost.
-      - BASE_URL=http://192.168.1.10:8080
-
-      # Your password for the dashboard at BASE_URL/admin. Make it with: openssl rand -hex 16
-      - ADMIN_TOKEN=<sign-in secret>
-
-      # Who can stream, as name:token, comma separated. You're on it too. Make each token with
-      # openssl rand -hex 16. Someone's addon URL is BASE_URL/<their token>/manifest.json.
-      # Saving this file adds or removes people at once, without a restart.
-      - USERS=me:<your addon token>
-
-      # Install URLs of the addons whose torrents Plunder serves, comma separated. Configure them
-      # for torrents, without debrid.
-      - UPSTREAM_ADDONS=https://your-torrent-addon/manifest.json
-
-      # Disk space for torrent data. Should exceed the largest file you watch.
-      - CACHE_SIZE=20GB
-
-      # After you stop watching, Plunder keeps sharing what it downloaded until it has uploaded
-      # SEED_RATIO times that, or for SEED_TIME, whichever comes first. SEED_RATIO: 0 stops sharing
-      # when a torrent goes idle.
-      - SEED_RATIO=1.5
-      - SEED_TIME=24h
-
-      # Plunder shares gluetun's network with your other containers, so pick a free port.
-      - LISTEN_ADDR=:8080
-
-      # Optional: listen for peers on gluetun's forwarded port (much faster starts, more peers).
-      # Needs VPN_PORT_FORWARDING=on in gluetun and an API key allowed to GET /v1/portforward.
-      # Skip it if another torrent client in gluetun already uses the forwarded port.
-      # - GLUETUN_CONTROL_URL=http://127.0.0.1:8000
-      # - GLUETUN_API_KEY=your-gluetun-api-key
+    # The name of your gluetun container.
+    network_mode: container:gluetun
+    # Plunder shares gluetun's network with your other containers. If another one already uses
+    # port 8080, pick a free port here (and publish that one on gluetun instead):
+    # command: ["--listen", ":8090"]
     volumes:
       - plunder-data:/data
-      # Lets Plunder see changes to people in this file as soon as you save it.
-      - .:/config:ro
-    # Plunder exits when the forwarded port changes so it can rebind; this brings it back.
+    # Plunder restarts itself when the forwarded port changes; this covers crashes and reboots.
     restart: unless-stopped
 
 volumes:

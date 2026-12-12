@@ -40,7 +40,7 @@ func (c *Client) ForwardedPort(ctx context.Context) (int, error) {
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return 0, fmt.Errorf("HTTP %d: set GLUETUN_API_KEY and give it access to GET /v1/portforward in gluetun's control server auth config", resp.StatusCode)
+		return 0, fmt.Errorf("HTTP %d: set Plunder's gluetun API key setting and give that key access to GET /v1/portforward in gluetun's control server auth config", resp.StatusCode)
 	default:
 		return 0, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}

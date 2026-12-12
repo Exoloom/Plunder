@@ -1,8 +1,10 @@
 # Plunder plus a new gluetun container, for when you don't run gluetun yet. Already have one?
 # Use the docker-compose.yml in the repository root instead.
 #
-# Keep gluetun.env and gluetun-auth.toml next to this file, fill in Plunder's values below, then:
+# Keep gluetun.env and gluetun-auth.toml next to this file, then:
 #   docker compose -f docker-compose.gluetun.yml up -d
+# Open http://<your-server>:8080/ to set Plunder up. In its settings, enter
+# http://127.0.0.1:8000 as the gluetun control URL (no API key needed with gluetun-auth.toml).
 
 services:
   gluetun:
@@ -31,37 +33,11 @@ services:
     depends_on:
       gluetun:
         condition: service_healthy
-    environment:
-      # How your devices reach Plunder: a LAN address, or your HTTPS reverse proxy. Not localhost.
-      - BASE_URL=http://192.168.1.10:8080
-
-      # Your password for the dashboard at BASE_URL/admin. Make it with: openssl rand -hex 16
-      - ADMIN_TOKEN=<sign-in secret>
-
-      # Who can stream, as name:token, comma separated. You're on it too. Make each token with
-      # openssl rand -hex 16. Someone's addon URL is BASE_URL/<their token>/manifest.json.
-      # Saving this file adds or removes people at once, without a restart.
-      - USERS=me:<your addon token>
-
-      # Install URLs of the addons whose torrents Plunder serves, comma separated. Configure them
-      # for torrents, without debrid.
-      - UPSTREAM_ADDONS=https://your-torrent-addon/manifest.json
-
-      # Disk space for torrent data. Should exceed the largest file you watch.
-      - CACHE_SIZE=20GB
-
-      # After you stop watching, Plunder keeps sharing what it downloaded until it has uploaded
-      # SEED_RATIO times that, or for SEED_TIME, whichever comes first. SEED_RATIO: 0 stops sharing
-      # when a torrent goes idle.
-      - SEED_RATIO=1.5
-      - SEED_TIME=24h
-
-      - GLUETUN_CONTROL_URL=http://127.0.0.1:8000
+    # To use another port, change it here and in gluetun's `ports:` above:
+    # command: ["--listen", ":8090"]
     volumes:
       - plunder-data:/data
-      # Lets Plunder see changes to people in this file as soon as you save it.
-      - .:/config:ro
-    # Plunder exits when the forwarded port changes so it can rebind; this brings it back.
+    # Plunder restarts itself when the forwarded port changes; this covers crashes and reboots.
     restart: unless-stopped
 
 volumes:

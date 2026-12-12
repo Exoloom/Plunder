@@ -18,8 +18,16 @@ func decode(t *testing.T, s string) []map[string]any {
 	return out
 }
 
+func sourced(streams []map[string]any, upstreamID int64) []SourcedStream {
+	out := make([]SourcedStream, len(streams))
+	for i, s := range streams {
+		out[i] = SourcedStream{UpstreamID: upstreamID, Stream: s}
+	}
+	return out
+}
+
 func TestRewriteInfoHashStream(t *testing.T) {
-	rw := Rewriter{BaseURL: "https://plunder.example", PassthroughHTTP: true}
+	rw := Rewriter{BaseURL: "https://plunder.example", Token: "secret-token-123456", PassthroughHTTP: true}
 	in := decode(t, `[{
 		"name": "Torrentio\n1080p",
 		"title": "Big Buck Bunny",
@@ -28,7 +36,7 @@ func TestRewriteInfoHashStream(t *testing.T) {
 		"sources": ["tracker:udp://tracker.example:1337/announce", "dht:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c", "tracker:wss://tracker.example"],
 		"behaviorHints": {"bingeGroup": "g1", "filename": "Big Buck Bunny.mp4", "proxyHeaders": {"request": {"a": "b"}}}
 	}]`)
-	out := rw.Rewrite(in, "secret-token-123456")
+	out := rw.Rewrite(sourced(in, 7))
 	if len(out) != 1 {
 		t.Fatalf("got %d streams, want 1", len(out))
 	}
@@ -54,6 +62,9 @@ func TestRewriteInfoHashStream(t *testing.T) {
 	if u.Query().Has("fn") {
 		t.Error("fn should only be set when fileIdx is unknown")
 	}
+	if u.Query().Get("up") != "7" {
+		t.Errorf("up = %q, want the source upstream id 7", u.Query().Get("up"))
+	}
 	bh := s["behaviorHints"].(map[string]any)
 	if bh["notWebReady"] != true || bh["bingeGroup"] != "g1" {
 		t.Errorf("behaviorHints = %v", bh)
@@ -68,9 +79,9 @@ func TestRewriteInfoHashStream(t *testing.T) {
 }
 
 func TestRewriteMagnetWithoutFileIdx(t *testing.T) {
-	rw := Rewriter{BaseURL: "http://10.0.0.2:8080"}
+	rw := Rewriter{BaseURL: "http://10.0.0.2:8080", Token: "secret-token-123456"}
 	in := decode(t, `[{"name": "x", "url": "magnet:?xt=urn:btih:`+ih+`&dn=Sintel&tr=udp%3A%2F%2Ftr.example%3A80"}]`)
-	out := rw.Rewrite(in, "secret-token-123456")
+	out := rw.Rewrite(sourced(in, 7))
 	if len(out) != 1 {
 		t.Fatalf("got %d streams, want 1", len(out))
 	}
@@ -94,7 +105,7 @@ func TestRewriteFiltersAndDedupes(t *testing.T) {
 		{"externalUrl": "https://example.com"}
 	]`)
 
-	out := Rewriter{BaseURL: "http://h", PassthroughHTTP: true}.Rewrite(in, "t")
+	out := Rewriter{BaseURL: "http://h", Token: "t", PassthroughHTTP: true}.Rewrite(sourced(in, 0))
 	if len(out) != 3 {
 		t.Fatalf("with passthrough: got %d streams, want 3: %v", len(out), out)
 	}
@@ -102,7 +113,7 @@ func TestRewriteFiltersAndDedupes(t *testing.T) {
 		t.Errorf("http stream not passed through unchanged: %v", out[2])
 	}
 
-	out = Rewriter{BaseURL: "http://h"}.Rewrite(in, "t")
+	out = Rewriter{BaseURL: "http://h", Token: "t"}.Rewrite(sourced(in, 0))
 	if len(out) != 2 {
 		t.Fatalf("without passthrough: got %d streams, want 2", len(out))
 	}
@@ -117,5 +128,18 @@ func TestTrackerCap(t *testing.T) {
 	p, ok := ExtractP2P(decode(t, string(b))[0])
 	if !ok || len(p.Trackers) != maxTrackersPerStream {
 		t.Fatalf("ok=%v trackers=%d", ok, len(p.Trackers))
+	}
+}
+
+func TestRewriteDedupesAcrossUpstreamsKeepingFirstSource(t *testing.T) {
+	a := decode(t, `[{"infoHash": "`+ih+`", "fileIdx": 0}]`)
+	b := decode(t, `[{"infoHash": "`+ih+`", "fileIdx": 0}]`)
+	out := Rewriter{BaseURL: "http://h", Token: "t"}.Rewrite(append(sourced(a, 1), sourced(b, 2)...))
+	if len(out) != 1 {
+		t.Fatalf("got %d streams, want 1", len(out))
+	}
+	u, _ := url.Parse(out[0]["url"].(string))
+	if u.Query().Get("up") != "1" {
+		t.Errorf("up = %q, want the first upstream", u.Query().Get("up"))
 	}
 }

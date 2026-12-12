@@ -22,8 +22,10 @@ var sourceKeys = []string{
 	"nzbUrl", "nzbUrls", "servers", "rarUrls", "zipUrls", "7zipUrls", "tgzUrls", "tarUrls",
 }
 
+// Rewriter turns upstream streams into streams served by Plunder, for one user's request.
 type Rewriter struct {
-	BaseURL         string
+	BaseURL         string // without a trailing slash
+	Token           string // the user's token
 	PassthroughHTTP bool
 }
 
@@ -37,19 +39,20 @@ type P2P struct {
 
 // Rewrite converts upstream streams into streams every client can play: P2P sources (infoHash or
 // magnet links) become HTTP URLs on this server, HTTP(S) streams pass through if enabled, and
-// anything else is dropped. Order is kept and duplicate torrent files are removed. The HTTP URLs
-// carry token, the requesting user's own, so revoking it also stops the links they were given.
-func (rw Rewriter) Rewrite(streams []map[string]any, token string) []map[string]any {
+// anything else is dropped. Order is kept and duplicate torrent files are removed (the first
+// upstream to list one gets the credit).
+func (rw Rewriter) Rewrite(streams []SourcedStream) []map[string]any {
 	out := make([]map[string]any, 0, len(streams))
 	seen := map[string]bool{}
-	for _, s := range streams {
+	for _, src := range streams {
+		s := src.Stream
 		if p, ok := ExtractP2P(s); ok {
 			key := p.InfoHash + "/" + strconv.Itoa(p.FileIdx)
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
-			out = append(out, rw.toHTTP(s, p, token))
+			out = append(out, rw.toHTTP(s, p, src.UpstreamID))
 			continue
 		}
 		if rw.PassthroughHTTP {
@@ -94,8 +97,9 @@ func ExtractP2P(s map[string]any) (P2P, bool) {
 	return p, true
 }
 
-// PlayURL is the HTTP URL on this server that streams p to the user with token.
-func (rw Rewriter) PlayURL(p P2P, token string) string {
+// PlayURL is the HTTP URL on this server that streams p. upstreamID (0: unknown) attributes the
+// playback to the upstream that listed it.
+func (rw Rewriter) PlayURL(p P2P, upstreamID int64) string {
 	idx := "auto"
 	if p.FileIdx >= 0 {
 		idx = strconv.Itoa(p.FileIdx)
@@ -112,19 +116,22 @@ func (rw Rewriter) PlayURL(p P2P, token string) string {
 	if p.FileIdx < 0 && p.Filename != "" {
 		q.Set("fn", p.Filename)
 	}
-	u := rw.BaseURL + "/" + token + "/play/" + p.InfoHash + "/" + idx + "/" + url.PathEscape(name)
+	if upstreamID > 0 {
+		q.Set("up", strconv.FormatInt(upstreamID, 10))
+	}
+	u := rw.BaseURL + "/" + rw.Token + "/play/" + p.InfoHash + "/" + idx + "/" + url.PathEscape(name)
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
 	return u
 }
 
-func (rw Rewriter) toHTTP(s map[string]any, p P2P, token string) map[string]any {
+func (rw Rewriter) toHTTP(s map[string]any, p P2P, upstreamID int64) map[string]any {
 	out := maps.Clone(s)
 	for _, k := range sourceKeys {
 		delete(out, k)
 	}
-	out["url"] = rw.PlayURL(p, token)
+	out["url"] = rw.PlayURL(p, upstreamID)
 
 	bh := map[string]any{}
 	if old, ok := s["behaviorHints"].(map[string]any); ok {

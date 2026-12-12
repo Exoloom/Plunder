@@ -34,7 +34,7 @@ type Readahead struct {
 }
 
 // ReadaheadFor picks the window for streaming a file of fileLen bytes from a torrent with
-// pieceLen-byte pieces. fixed > 0 (READAHEAD set to a size) disables the automatic policy.
+// pieceLen-byte pieces. fixed > 0 (a fixed readahead setting) disables the automatic policy.
 //
 // Automatic policy: the window starts small (the larger of 2 MiB or two pieces) right after
 // opening or seeking so header probes and seeks don't immediately queue dozens of readahead
