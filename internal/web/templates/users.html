@@ -1,0 +1,32 @@
+{{define "content"}}{{$d := .D}}
+<header class="page-head"><h1 class="row">Users <span class="count">{{$d.Total}}</span></h1>
+<div class="actions"><a class="btn primary" href="/admin/users/new">{{icon "plus"}}Add user</a></div></header>
+<section class="card">
+{{if $d.Total}}<form class="toolbar" method="get" action="/admin/users" role="search">
+<label class="search"><span class="sr-only">Search users</span>{{icon "search"}}<input type="search" name="q" placeholder="Search users" value="{{$d.Q}}"></label>
+<div class="actions">
+<select class="fit" name="status" aria-label="Status" data-autosubmit><option value="">All statuses</option>{{range $d.Statuses}}<option{{if eq $d.Status .}} selected{{end}}>{{.}}</option>{{end}}</select>
+<select class="fit" name="preset" aria-label="Limit preset" data-autosubmit><option value="">All presets</option>{{range $d.Presets}}<option value="{{.ID}}"{{if eq (printf "%d" .ID) $d.Preset}} selected{{end}}>{{.Name}}</option>{{end}}<option value="none"{{if eq $d.Preset "none"}} selected{{end}}>No preset</option></select>
+<button type="submit" class="compact no-js-only">Filter</button>
+</div>
+</form>{{end}}
+{{if $d.Rows}}<table role="table" aria-label="Users and current data use" class="responsive">
+<thead><tr><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Preset</th><th scope="col">{{if $d.Monthly}}Data this month{{else}}Data used{{end}}</th><th scope="col">Expires</th><th scope="col">Last seen</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+<tbody>{{range $d.Rows}}<tr>
+<td><div class="identity"><span aria-hidden="true" class="avatar {{tint .U.ID}}">{{initial .U.Name}}</span><a class="name" href="/admin/users/{{.U.ID}}">{{.U.Name}}</a></div></td>
+<td data-label="Status">{{template "status" .Status}}{{if .OverQuota}} <span class="status bad">Over quota</span>{{end}}</td>
+<td data-label="Preset">{{if .PresetName}}<span class="badge">{{.PresetName}}</span>{{else}}<span class="quiet">None</span>{{end}}</td>
+<td data-label="{{if $d.Monthly}}Data this month{{else}}Data used{{end}}">{{if .Quota}}<div class="usage"><span class="num">{{size .Used}} <span class="quiet">/ {{size .Quota}}{{if not $d.Monthly}} per {{period .Period}}{{end}}</span></span><div class="track {{meter .Used .Quota}}" role="meter" aria-label="{{.U.Name}} data quota" aria-valuenow="{{pct .Used .Quota}}" aria-valuemin="0" aria-valuemax="100" aria-valuetext="{{size .Used}} of {{size .Quota}}"><span style="width:{{pct .Used .Quota}}%"></span></div></div>{{else}}<span class="num">{{size .Used}}</span> <span class="quiet">· Unlimited</span>{{end}}</td>
+<td data-label="Expires">{{with .U.ExpiresAt}}<span class="num">{{date (deref .)}}</span>{{else}}<span class="quiet">Never</span>{{end}}</td>
+<td data-label="Last seen">{{if .Live}}<span class="teal row nowrap">{{icon "pulse" "sm"}}Now</span>{{else}}{{with .U.LastSeen}}{{when (deref .)}}{{else}}<span class="quiet">Never</span>{{end}}{{end}}</td>
+<td class="row-actions"><details class="menu" name="actions"><summary class="btn ghost square compact" aria-label="Actions for {{.U.Name}}">{{icon "more"}}</summary><div class="menu-panel">
+<a href="/admin/users/{{.U.ID}}#limits">Edit limits</a>{{if .InviteURL}}<a href="/admin/users/{{.U.ID}}#invite" data-copy-text="{{.InviteURL}}">Copy invite link</a>{{else if .U.Joined}}<a href="/admin/users/{{.U.ID}}#install">Install link</a>{{else}}<a href="/admin/users/{{.U.ID}}#invite">Invite link</a>{{end}}
+{{if .U.Disabled}}<form method="post" action="/admin/users/{{.U.ID}}/enable"><input type="hidden" name="back" value="/admin/users"><button type="submit">Enable user</button></form>{{else}}<a class="error" href="/admin/users/{{.U.ID}}/disable" hx-get="/admin/users/{{.U.ID}}/disable" hx-target="#dialogs">Disable user</a>{{end}}
+<a class="error" href="/admin/users/{{.U.ID}}/delete" hx-get="/admin/users/{{.U.ID}}/delete" hx-target="#dialogs">Delete user</a>
+</div></details></td>
+</tr>{{end}}</tbody></table>
+<footer class="card-foot"><small>{{if $d.Filtered}}{{len $d.Rows}} of {{end}}{{plural $d.Total "user" "users"}} · {{$d.Active}} active{{if $d.Invited}} · {{$d.Invited}} invited{{end}}</small><span class="help">{{$d.Streaming}} streaming</span></footer>
+{{else if $d.Total}}<div class="empty"><span>No matches</span><a class="btn compact" href="/admin/users">Clear filters</a></div>
+{{else}}<div class="empty"><span>No users yet</span><a class="btn primary compact" href="/admin/users/new">{{icon "plus" "sm"}}Add user</a></div>{{end}}
+</section>
+{{end}}

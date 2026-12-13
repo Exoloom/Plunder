@@ -18,33 +18,32 @@ import (
 )
 
 func TestEvictReason(t *testing.T) {
-	seed := Options{Upload: true, IdleTimeout: 30 * time.Minute, SeedRatio: 1, SeedTime: 24 * time.Hour}
+	seed := Policy{IdleTimeout: 30 * time.Minute, SeedRatio: 1, SeedTime: 24 * time.Hour}
 	noRatio := seed
 	noRatio.SeedRatio = 0
-	noUpload := seed
-	noUpload.Upload = false
 
 	const gb = 1 << 30
 	cases := []struct {
 		name       string
-		opts       Options
+		policy     Policy
+		noUpload   bool
 		idle       time.Duration
 		hasInfo    bool
 		up, down   int64
 		wantReason string
 	}{
-		{"no metadata, recent", seed, time.Minute, false, 0, 0, ""},
-		{"no metadata, stale", seed, 3 * time.Minute, false, 0, 0, "no metadata"},
-		{"within idle timeout, ratio met", seed, 10 * time.Minute, true, 2 * gb, gb, ""},
-		{"seeding below ratio", seed, time.Hour, true, gb / 2, gb, ""},
-		{"ratio reached", seed, time.Hour, true, gb, gb, "seed ratio reached"},
-		{"seed time reached", seed, 25 * time.Hour, true, gb / 2, gb, "seed time reached"},
-		{"nothing downloaded", seed, time.Hour, true, 0, 0, "seed ratio reached"},
-		{"seeding off", noRatio, time.Hour, true, 0, gb, "idle"},
-		{"upload off", noUpload, time.Hour, true, 0, gb, "idle"},
+		{"no metadata, recent", seed, false, time.Minute, false, 0, 0, ""},
+		{"no metadata, stale", seed, false, 3 * time.Minute, false, 0, 0, "no metadata"},
+		{"within idle timeout, ratio met", seed, false, 10 * time.Minute, true, 2 * gb, gb, ""},
+		{"seeding below ratio", seed, false, time.Hour, true, gb / 2, gb, ""},
+		{"ratio reached", seed, false, time.Hour, true, gb, gb, "seed ratio reached"},
+		{"seed time reached", seed, false, 25 * time.Hour, true, gb / 2, gb, "seed time reached"},
+		{"nothing downloaded", seed, false, time.Hour, true, 0, 0, "seed ratio reached"},
+		{"seeding off", noRatio, false, time.Hour, true, 0, gb, "idle"},
+		{"upload off", seed, true, time.Hour, true, 0, gb, "idle"},
 	}
 	for _, c := range cases {
-		if got := c.opts.evictReason(c.idle, c.hasInfo, c.up, c.down); got != c.wantReason {
+		if got := c.policy.evictReason(!c.noUpload, c.idle, c.hasInfo, c.up, c.down); got != c.wantReason {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.wantReason)
 		}
 	}
@@ -249,11 +248,10 @@ func newOfflineEngine(t *testing.T) (*Engine, *countingStorage) {
 	}
 	e := &Engine{
 		opts: Options{
-			DataDir:     dir,
-			CacheSize:   100 * gb,
-			IdleTimeout: time.Minute,
-			Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+			DataDir: dir,
+			Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 		},
+		policy:  Policy{CacheSize: 100 * gb, IdleTimeout: time.Minute},
 		dir:     dir,
 		log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 		cl:      cl,
@@ -656,5 +654,67 @@ func TestEngineEvictedColdDuplicateRestoresClientRouting(t *testing.T) {
 		if gotLayers[k] != want {
 			t.Fatalf("replaced torrent missing expected v2 piece layer")
 		}
+	}
+}
+
+// acquireOffline adds a torrent whose metadata is already known and acquires it.
+func acquireOffline(t *testing.T, e *Engine, sizes ...int64) (metainfo.Hash, func()) {
+	t.Helper()
+	infoBytes, ih := makeMultiFileInfo(t, mb, sizes...)
+	if _, _, err := e.cl.AddTorrentSpec(&torrent.TorrentSpec{
+		AddTorrentOpts: torrent.AddTorrentOpts{InfoHash: ih, InfoBytes: infoBytes},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, release, err := e.Acquire(context.Background(), ih, nil, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ih, release
+}
+
+func TestEngineClearCacheAndEvict(t *testing.T) {
+	e, _ := newOfflineEngine(t)
+	streaming, release := acquireOffline(t, e, 3*mb)
+	defer release()
+	_, releaseIdle := acquireOffline(t, e, 5*mb)
+	releaseIdle()
+
+	if n := e.ClearCache(); n != 1 {
+		t.Fatalf("ClearCache() = %d, want 1 (only the idle torrent)", n)
+	}
+	status := e.Status()
+	if len(status) != 1 || status[0].InfoHash != streaming.HexString() || status[0].State != StateStreaming {
+		t.Fatalf("after ClearCache: %+v", status)
+	}
+
+	if !e.Evict(streaming.HexString()) {
+		t.Fatal("Evict of a streaming torrent should succeed")
+	}
+	if len(e.Status()) != 0 {
+		t.Fatal("torrent still listed after Evict")
+	}
+	if e.Evict(streaming.HexString()) || e.Evict("not-a-hash") {
+		t.Fatal("Evict of an unknown torrent should report false")
+	}
+}
+
+func TestEngineSetPolicyAppliesToSweep(t *testing.T) {
+	e, _ := newOfflineEngine(t)
+	_, release := acquireOffline(t, e, 3*mb)
+	release()
+
+	e.sweep(time.Now())
+	if s := e.Status(); len(s) != 1 || s[0].State != StateIdle {
+		t.Fatalf("idle torrent within the idle timeout: %+v", s)
+	}
+
+	e.SetPolicy(Policy{CacheSize: 10 * gb, IdleTimeout: time.Second})
+	if got := e.Totals().CacheLimit; got != 10*gb {
+		t.Errorf("Totals().CacheLimit = %d, want the new cache size", got)
+	}
+	e.sweep(time.Now().Add(2 * time.Second))
+	if s := e.Status(); len(s) != 0 {
+		t.Fatalf("torrent idle past the new timeout was kept: %+v", s)
 	}
 }

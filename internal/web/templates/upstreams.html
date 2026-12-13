@@ -1,0 +1,25 @@
+{{define "content"}}{{$d := .D}}
+<header class="page-head"><div><h1 class="row">Upstreams <span class="count">{{len $d.Rows}}</span></h1><p>Queried in order · <a href="/admin/settings#playback">{{$d.Timeout}} timeout</a>{{if $d.PassthroughHTTP}} · HTTP passthrough{{end}}</p></div><div class="actions"><a class="btn primary" href="/admin/upstreams/new">{{icon "plus"}}Add upstream</a></div></header>
+{{if $d.Rows}}<ol class="stack upstream-list" aria-label="Upstreams in order">{{range $d.Rows}}<li class="card upstream" id="up-{{.U.ID}}" aria-labelledby="up-{{.U.ID}}-name">
+<div class="card-head"><div class="identity"><span class="tile num-tile" aria-hidden="true">{{.Pos}}</span><div class="min-0"><div class="row wrap-row"><h2 id="up-{{.U.ID}}-name" class="h3">{{.Name}}</h2>{{template "status" .State}}</div><small class="help">{{.Host}}{{if and .S .S.Name (ne .S.Name .Name)}} · {{.S.Name}}{{end}}</small></div></div>
+<div class="actions">
+<form method="post" action="/admin/upstreams/{{.U.ID}}/move" class="actions tight"><button type="submit" name="dir" value="up" class="ghost compact square" aria-label="Move {{.Name}} up"{{if .First}} disabled{{end}}>{{icon "chevup"}}</button><button type="submit" name="dir" value="down" class="ghost compact square" aria-label="Move {{.Name}} down"{{if .Last}} disabled{{end}}>{{icon "chevdown"}}</button></form>
+<form method="post" action="/admin/upstreams/{{.U.ID}}/test"><button type="submit" class="compact" hx-post="/admin/upstreams/{{.U.ID}}/test" hx-target="#probe-{{.U.ID}}" data-pending="Testing…">Test</button>{{template "pending"}}</form>
+<details class="menu" name="actions"><summary class="btn ghost square compact" aria-label="Actions for {{.Name}}">{{icon "more"}}</summary><div class="menu-panel">
+<a href="/admin/upstreams/{{.U.ID}}">Edit upstream</a>
+<form method="post" action="/admin/upstreams/{{.U.ID}}/enabled">{{if .U.Enabled}}<button type="submit" name="enabled" value="0">Disable upstream</button>{{else}}<button type="submit" name="enabled" value="1">Enable upstream</button>{{end}}</form>
+<a class="error" href="/admin/upstreams/{{.U.ID}}/delete" hx-get="/admin/upstreams/{{.U.ID}}/delete" hx-target="#dialogs">Remove upstream</a>
+</div></details>
+</div></div>
+{{if .S}}<dl class="kv inset">
+<div><dt>Types</dt><dd>{{if .S.Types}}{{range $i, $t := .S.Types}}{{if $i}}, {{end}}{{$t}}{{end}}{{else}}—{{end}}</dd></div>
+<div><dt>Last load</dt><dd>{{if .S.LastLoad.IsZero}}—{{else}}{{when .S.LastLoad}}{{end}}</dd></div>
+<div><dt>Requests / failures</dt><dd class="num">{{.S.Requests}} / {{.S.Failures}}</dd></div>
+<div><dt>Latency, last · average</dt><dd class="num">{{if .S.Requests}}{{secs .S.LastLatency}} · {{secs .S.AvgLatency}}{{else}}<span class="quiet">—</span>{{end}}</dd></div>
+</dl>
+{{if .S.LastErr}}<div class="inset"><div class="flash {{if .S.Loaded}}warning{{else}}bad{{end}}" role="status">{{icon "alert"}}<div>{{.S.LastErr}}</div></div></div>{{end}}
+{{end}}
+<div class="inset probe-slot" id="probe-{{.U.ID}}" aria-live="polite">{{template "probe" .Probe}}</div>
+</li>{{end}}</ol>
+{{else}}<section class="card"><div class="empty"><span>No upstreams yet</span><a class="btn primary compact" href="/admin/upstreams/new">{{icon "plus" "sm"}}Add upstream</a></div></section>{{end}}
+{{end}}

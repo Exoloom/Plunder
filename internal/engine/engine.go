@@ -75,16 +75,24 @@ const (
 	prefetchTTL = 30 * time.Second
 )
 
+// Options are fixed for the life of an engine: the torrent client can't change them at runtime.
 type Options struct {
-	DataDir     string
-	ListenPort  int
-	Upload      bool
-	CacheSize   int64
+	DataDir    string
+	ListenPort int
+	Upload     bool
+	Policy     Policy
+	Logger     *slog.Logger
+}
+
+// Policy is the part of the configuration that can change while the engine runs.
+type Policy struct {
+	// Soft limit for torrent data on disk; idle torrents are evicted above it.
+	CacheSize int64
+	// Torrents without open streams are dropped after this long (unless they are seeding).
 	IdleTimeout time.Duration
 	// Seeding after the last stream closes; see evictReason.
 	SeedRatio float64
 	SeedTime  time.Duration
-	Logger    *slog.Logger
 }
 
 type Engine struct {
@@ -94,7 +102,8 @@ type Engine struct {
 	cl      *torrent.Client
 	storage storage.ClientImplCloser
 
-	mu sync.Mutex
+	mu     sync.Mutex
+	policy Policy
 	// One entry per live *torrent.Torrent, indexed by every requested/canonical hash alias (byHash)
 	// and by canonical post-metadata hash (byCanon) so concurrent cold acquisitions of a hybrid
 	// torrent under v1 and truncated-v2 hashes merge onto one owner before opening shared storage.
@@ -207,11 +216,7 @@ func New(opts Options) (*Engine, error) {
 	cfg.MinDialTimeout = minDialTimeout
 	cfg.HandshakesTimeout = handshakesTimeout
 	// The library is chatty below warn level; only let that through when debugging.
-	libHandler := opts.Logger.Handler()
-	if !opts.Logger.Enabled(context.Background(), slog.LevelDebug) {
-		libHandler = &minLevelHandler{libHandler, slog.LevelWarn}
-	}
-	cfg.Slogger = slog.New(libHandler).With("lib", "anacrolix")
+	cfg.Slogger = slog.New(&quietHandler{opts.Logger.Handler()}).With("lib", "anacrolix")
 
 	cl, err := torrent.NewClient(cfg)
 	if err != nil {
@@ -220,6 +225,7 @@ func New(opts Options) (*Engine, error) {
 	}
 	return &Engine{
 		opts:    opts,
+		policy:  opts.Policy,
 		dir:     dir,
 		log:     opts.Logger,
 		cl:      cl,
@@ -702,7 +708,7 @@ func (e *Engine) sweep(now time.Time) {
 			continue
 		}
 		st := en.t.Stats()
-		reason := e.opts.evictReason(now.Sub(en.lastUsed), en.t.Info() != nil,
+		reason := e.policy.evictReason(e.opts.Upload, now.Sub(en.lastUsed), en.t.Info() != nil,
 			st.BytesWrittenData.Int64(), st.BytesReadUsefulData.Int64())
 		if reason != "" {
 			e.evictLocked(en, reason)
@@ -712,39 +718,39 @@ func (e *Engine) sweep(now time.Time) {
 		idle = append(idle, candidate{en, size})
 	}
 
-	if total <= e.opts.CacheSize {
+	if total <= e.policy.CacheSize {
 		return
 	}
 	slices.SortFunc(idle, func(a, b candidate) int { return a.en.lastUsed.Compare(b.en.lastUsed) })
 	for _, c := range idle {
-		if total <= e.opts.CacheSize {
+		if total <= e.policy.CacheSize {
 			return
 		}
 		e.evictLocked(c.en, "cache full")
 		total -= c.size
 	}
-	e.log.Warn("cache size exceeded by torrents that are still streaming; raise CACHE_SIZE if this persists",
-		"used_bytes", total, "limit_bytes", e.opts.CacheSize)
+	e.log.Warn("cache size exceeded by torrents that are still streaming; raise the cache size setting if this persists",
+		"used_bytes", total, "limit_bytes", e.policy.CacheSize)
 }
 
 // evictReason says why a torrent without open streams should be removed, or "" to keep it. It
 // stays for IdleTimeout in case playback resumes, then keeps seeding until it has uploaded
 // SeedRatio times what it downloaded, or until SeedTime has passed since its last stream closed.
 // Seeding torrents are still evicted early when the cache is full.
-func (o Options) evictReason(idleFor time.Duration, hasInfo bool, uploaded, downloaded int64) string {
+func (p Policy) evictReason(upload bool, idleFor time.Duration, hasInfo bool, uploaded, downloaded int64) string {
 	switch {
 	case !hasInfo:
-		if idleFor > min(noInfoIdleTimeout, o.IdleTimeout) {
+		if idleFor > min(noInfoIdleTimeout, p.IdleTimeout) {
 			return "no metadata"
 		}
 		return ""
-	case idleFor <= o.IdleTimeout:
+	case idleFor <= p.IdleTimeout:
 		return ""
-	case !o.Upload || o.SeedRatio == 0:
+	case !upload || p.SeedRatio == 0:
 		return "idle"
-	case float64(uploaded) >= o.SeedRatio*float64(downloaded):
+	case float64(uploaded) >= p.SeedRatio*float64(downloaded):
 		return "seed ratio reached"
-	case idleFor > o.SeedTime:
+	case idleFor > p.SeedTime:
 		return "seed time reached"
 	}
 	return ""
@@ -773,17 +779,87 @@ func (e *Engine) evictLocked(en *entry, reason string) {
 	e.log.Info("torrent evicted", "infohash", logHash.HexString(), "reason", reason)
 }
 
+// SetPolicy replaces the cache and seeding policy; the next sweep applies it.
+func (e *Engine) SetPolicy(p Policy) {
+	e.mu.Lock()
+	e.policy = p
+	e.mu.Unlock()
+}
+
+// Evict drops a torrent and deletes its data, even while it is streaming: open readers fail and
+// their responses end. It reports whether the torrent was known.
+func (e *Engine) Evict(infoHash string) bool {
+	var ih metainfo.Hash
+	if err := ih.FromHexString(infoHash); err != nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	en, ok := e.byHash[ih]
+	if !ok {
+		return false
+	}
+	e.evictLocked(en, "removed by admin")
+	return true
+}
+
+// ClearCache evicts every torrent without open streams and returns how many it removed.
+func (e *Engine) ClearCache() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := 0
+	for _, en := range e.entries {
+		if en.readers == 0 {
+			e.evictLocked(en, "cache cleared by admin")
+			n++
+		}
+	}
+	return n
+}
+
+// Totals is a client-wide snapshot. DownBytes and UpBytes are cumulative since the engine started.
+type Totals struct {
+	Torrents, Peers                            int
+	DownBytes, UpBytes, CacheBytes, CacheLimit int64
+}
+
+func (e *Engine) Totals() Totals {
+	st := e.cl.Stats()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t := Totals{
+		Torrents:   len(e.entries),
+		DownBytes:  st.BytesReadUsefulData.Int64(),
+		UpBytes:    st.BytesWrittenData.Int64(),
+		CacheLimit: e.policy.CacheSize,
+	}
+	for _, en := range e.entries {
+		t.Peers += en.t.Stats().ActivePeers
+		t.CacheBytes += en.t.BytesCompleted()
+	}
+	return t
+}
+
+// ListenPort is the port the torrent client accepts peer connections on.
+func (e *Engine) ListenPort() int { return e.cl.LocalPort() }
+
+// Torrent states reported in TorrentStatus.State.
+const (
+	StateMetadata  = "metadata"  // waiting for the torrent's metadata from peers
+	StateStreaming = "streaming" // at least one open stream
+	StateIdle      = "idle"      // no streams, kept in case playback resumes
+	StateSeeding   = "seeding"   // idle timeout passed, sharing until the seed goal is met
+)
+
 type TorrentStatus struct {
 	InfoHash       string `json:"infoHash"`
+	State          string `json:"state"`
 	Name           string `json:"name,omitempty"`
 	Size           int64  `json:"size"`
 	BytesCompleted int64  `json:"bytesCompleted"`
 	ActiveStreams  int    `json:"activeStreams"`
-	// "streaming", "metadata" (waiting for it from peers), "idle" (kept for resuming playback)
-	// or "seeding" (giving back to the swarm after playback).
-	State   string `json:"state"`
-	Peers   int    `json:"peers"`
-	Seeders int    `json:"seeders"`
+	Peers          int    `json:"peers"`
+	Seeders        int    `json:"seeders"`
 	// Peers that connected to us, which only happens if the peer port is reachable.
 	IncomingPeers int   `json:"incomingPeers"`
 	BytesRead     int64 `json:"bytesDownloaded"`
@@ -799,18 +875,18 @@ func (e *Engine) Status() []TorrentStatus {
 	for _, en := range e.entries {
 		ih, hasInfo := en.canonicalHash()
 		s := TorrentStatus{InfoHash: ih.HexString(), ActiveStreams: en.readers}
+		switch {
+		case !hasInfo:
+			s.State = StateMetadata
+		case en.readers > 0:
+			s.State = StateStreaming
+		case now.Sub(en.lastUsed) <= e.policy.IdleTimeout || !e.opts.Upload || e.policy.SeedRatio == 0:
+			s.State = StateIdle
+		default:
+			s.State = StateSeeding
+		}
 		if en.readers == 0 {
 			s.IdleSeconds = int64(now.Sub(en.lastUsed).Seconds())
-		}
-		switch {
-		case en.readers > 0:
-			s.State = "streaming"
-		case !hasInfo:
-			s.State = "metadata"
-		case now.Sub(en.lastUsed) <= e.opts.IdleTimeout:
-			s.State = "idle"
-		default:
-			s.State = "seeding"
 		}
 		if hasInfo {
 			s.Name = en.t.Name()
@@ -833,16 +909,6 @@ func (e *Engine) Status() []TorrentStatus {
 	return out
 }
 
-// Totals is the torrent data downloaded and uploaded since Plunder started, including torrents
-// since evicted from the cache.
-func (e *Engine) Totals() (down, up int64) {
-	if e.cl == nil {
-		return 0, 0
-	}
-	st := e.cl.Stats()
-	return st.BytesReadUsefulData.Int64(), st.BytesWrittenData.Int64()
-}
-
 // Close shuts the client down and deletes all cached data.
 func (e *Engine) Close() {
 	e.cl.Close()
@@ -852,20 +918,18 @@ func (e *Engine) Close() {
 	}
 }
 
-// minLevelHandler raises the minimum level of a handler (used to quiet the torrent library).
-type minLevelHandler struct {
-	slog.Handler
-	min slog.Level
+// quietHandler passes the torrent library's records below warn level only while the underlying
+// handler is at debug level. It checks on every record, so changing the log level applies live.
+type quietHandler struct{ slog.Handler }
+
+func (h *quietHandler) Enabled(ctx context.Context, l slog.Level) bool {
+	return h.Handler.Enabled(ctx, l) && (l >= slog.LevelWarn || h.Handler.Enabled(ctx, slog.LevelDebug))
 }
 
-func (h *minLevelHandler) Enabled(ctx context.Context, l slog.Level) bool {
-	return l >= h.min && h.Handler.Enabled(ctx, l)
+func (h *quietHandler) WithAttrs(as []slog.Attr) slog.Handler {
+	return &quietHandler{h.Handler.WithAttrs(as)}
 }
 
-func (h *minLevelHandler) WithAttrs(as []slog.Attr) slog.Handler {
-	return &minLevelHandler{h.Handler.WithAttrs(as), h.min}
-}
-
-func (h *minLevelHandler) WithGroup(name string) slog.Handler {
-	return &minLevelHandler{h.Handler.WithGroup(name), h.min}
+func (h *quietHandler) WithGroup(name string) slog.Handler {
+	return &quietHandler{h.Handler.WithGroup(name)}
 }

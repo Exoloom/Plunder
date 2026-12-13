@@ -1,48 +1,23 @@
 # Plunder without a VPN. Your IP address is visible to every peer in the swarm; prefer a gluetun
 # setup.
 #
-# Fill in the values below, then:
 #   docker compose -f docker-compose.no-vpn.yml up -d
+# Then open http://<your-server>:8080/ to set Plunder up.
 
 services:
   plunder:
     image: ghcr.io/exoloom/plunder:latest
     container_name: plunder
-    environment:
-      # How your devices reach Plunder: a LAN address, or your HTTPS reverse proxy. Not localhost.
-      - BASE_URL=http://192.168.1.10:8080
-
-      # Your password for the dashboard at BASE_URL/admin. Make it with: openssl rand -hex 16
-      - ADMIN_TOKEN=<sign-in secret>
-
-      # Who can stream, as name:token, comma separated. You're on it too. Make each token with
-      # openssl rand -hex 16. Someone's addon URL is BASE_URL/<their token>/manifest.json.
-      # Saving this file adds or removes people at once, without a restart.
-      - USERS=me:<your addon token>
-
-      # Install URLs of the addons whose torrents Plunder serves, comma separated. Configure them
-      # for torrents, without debrid.
-      - UPSTREAM_ADDONS=https://your-torrent-addon/manifest.json
-
-      # Disk space for torrent data. Should exceed the largest file you watch.
-      - CACHE_SIZE=20GB
-
-      # After you stop watching, Plunder keeps sharing what it downloaded until it has uploaded
-      # SEED_RATIO times that, or for SEED_TIME, whichever comes first. SEED_RATIO: 0 stops sharing
-      # when a torrent goes idle.
-      - SEED_RATIO=1.5
-      - SEED_TIME=24h
-
-      - TORRENT_PORT=42069
+    # Port 8080 taken? Change the published port and Plunder's listen port together:
+    # command: ["--listen", ":8090"]
     ports:
       - "8080:8080"
-      # Forward this port on your router for incoming peer connections.
+      # Forward this port on your router for incoming peer connections. It must match the
+      # torrent port in Plunder's settings (42069 by default).
       - "42069:42069/tcp"
       - "42069:42069/udp"
     volumes:
       - plunder-data:/data
-      # Lets Plunder see changes to people in this file as soon as you save it.
-      - .:/config:ro
     restart: unless-stopped
 
 volumes:

@@ -1,0 +1,19 @@
+{{define "content"}}{{$d := .D}}
+<header class="page-head"><div><h1>Logs</h1><p>Last {{$d.Capacity}} lines · {{zone}}</p></div>
+<div class="actions"><span class="status js-only" data-tail-status>Paused</span><button type="button" class="compact js-only" data-tail-toggle aria-pressed="false">{{icon "resume" "sm"}}<span>Follow</span></button><a class="btn compact" href="/admin/logs?{{$d.Query}}">{{icon "refresh" "sm"}}Refresh</a></div></header>
+<section class="card">
+<form class="toolbar" method="get" action="/admin/logs" role="search" id="log-filters">
+<label class="search"><span class="sr-only">Filter log text</span>{{icon "search"}}<input type="search" name="q" placeholder="Filter text" value="{{$d.Q}}"></label>
+<div class="actions">
+<select class="fit" name="level" aria-label="Lowest severity" data-autosubmit><option value="">All levels</option><option value="info"{{if eq $d.Level "info"}} selected{{end}}>Info+</option><option value="warn"{{if eq $d.Level "warn"}} selected{{end}}>Warn+</option><option value="error"{{if eq $d.Level "error"}} selected{{end}}>Errors</option></select>
+<select class="fit" name="component" aria-label="Component" data-autosubmit><option value="">All components</option>{{range $d.Components}}<option{{if eq . $d.Component}} selected{{end}}>{{.}}</option>{{end}}</select>
+<button type="submit" class="compact no-js-only">Filter</button>
+</div></form>
+{{template "records" $d}}
+</section>
+{{end}}
+{{define "records"}}<div id="log-records" class="log-list" hx-get="/admin/logs/list" hx-trigger="every 2s [window.plunderTail && plunderTail()]" hx-include="#log-filters" hx-swap="outerHTML">
+{{if .Records}}{{range .Records}}<div class="log"><time datetime="{{.Time.UTC.Format "2006-01-02T15:04:05.000Z07:00"}}" class="quiet">{{.Time.Local.Format "Jan 2 15:04:05"}}</time><span class="badge {{.Tone}} lvl">{{.Level}}</span><span class="message">{{if .Component}}<span class="gold">{{.Component}}</span> {{end}}{{.Msg}}{{if .Attrs}} <span class="muted">{{.Attrs}}</span>{{end}}</span></div>{{end}}
+{{else if .Filtered}}<div class="empty"><span>No matches</span><a class="btn compact" href="/admin/logs">Clear filters</a></div>
+{{else}}<p class="empty">No log lines yet</p>{{end}}
+</div>{{end}}

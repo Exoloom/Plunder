@@ -1,0 +1,59 @@
+{{define "restart-badge"}}<span class="badge warning">Restart required</span>{{end}}
+{{define "sfield"}}{{$d := .d}}<div class="field{{if .span}} span{{end}}"><label for="{{.k}}">{{.label}}{{if .restart}} {{template "restart-badge"}}{{end}}</label>{{if .unit}}<div class="unit">{{end}}<input id="{{.k}}" name="{{.k}}" {{if .type}}type="{{.type}}"{{end}} {{if .mode}}inputmode="{{.mode}}"{{end}} value="{{$d.Val .k}}" {{if or .help ($d.Err .k)}}aria-describedby="{{if .help}}{{.k}}-help{{end}}{{if $d.Err .k}} {{.k}}-error{{end}}"{{end}}{{if $d.Err .k}} aria-invalid="true"{{end}}{{if .placeholder}} placeholder="{{.placeholder}}"{{end}}>{{if .unit}}<span>{{.unit}}</span></div>{{end}}{{with .help}}<small id="{{$.k}}-help">{{.}}</small>{{end}}{{template "ferr" dict "id" .k "msg" ($d.Err .k)}}</div>{{end}}
+
+{{define "content"}}{{$d := .D}}
+<header class="page-head"><h1>Settings</h1></header>
+<nav class="tabs" aria-label="Settings sections"><a href="#general">General</a><a href="#playback">Playback</a><a href="#network">Network</a><a href="#security">Security</a></nav>
+<div class="stack">
+<form method="post" action="/admin/settings" class="stack" novalidate>
+{{template "default-submit" "save"}}
+{{if $d.Errors}}<div class="flash bad" role="alert" id="settings-errors" tabindex="-1">{{icon "alert"}}<div><strong>Nothing saved.</strong> Fix: {{range $i, $f := $d.Invalid}}{{if $i}}, {{end}}<a class="error-link" href="#{{$f.Key}}">{{$f.Label}}</a>{{end}}{{with index $d.Errors "_form"}} {{.}}{{end}}</div></div>{{end}}
+
+<section class="card" id="general" aria-labelledby="general-title"><div class="card-head"><h2 id="general-title">General</h2></div>
+<div class="form-grid pad">
+{{template "sfield" dict "d" $d "k" "base_url" "label" "Public URL" "type" "url" "mode" "url" "span" true "placeholder" "Automatic" "help" (printf "Empty = %s" $d.Derived)}}
+<div class="field"><label for="log_level">Log level</label><select id="log_level" name="log_level">{{$lv := $d.Val "log_level"}}<option value="debug"{{if eq $lv "debug"}} selected{{end}}>Debug</option><option value="info"{{if eq $lv "info"}} selected{{end}}>Info</option><option value="warn"{{if eq $lv "warn"}} selected{{end}}>Warnings</option><option value="error"{{if eq $lv "error"}} selected{{end}}>Errors only</option></select>{{template "ferr" dict "id" "log_level" "msg" ($d.Err "log_level")}}</div>
+{{template "sfield" dict "d" $d "k" "history_retention" "label" "Keep history for" "type" "number" "mode" "numeric" "unit" "days"}}
+</div></section>
+
+<section class="card" id="playback" aria-labelledby="playback-title"><div class="card-head"><h2 id="playback-title">Playback</h2><a class="btn compact" href="/admin/cache/clear?from=settings" hx-get="/admin/cache/clear?from=settings" hx-target="#dialogs">Clear cache</a></div>
+<div class="form-grid pad">
+{{template "sfield" dict "d" $d "k" "cache_size" "label" "Cache size" "placeholder" "20 GB"}}
+{{template "sfield" dict "d" $d "k" "idle_timeout" "label" "Idle timeout" "placeholder" "30m"}}
+<fieldset class="field switchable"><legend>Readahead</legend><div class="segment"><label><input class="sr-only" type="radio" name="readahead_mode" value="auto"{{if ne ($d.Val "readahead_mode") "fixed"}} checked{{end}}>Automatic</label><label><input class="sr-only reveal-trigger" type="radio" name="readahead_mode" value="fixed"{{if eq ($d.Val "readahead_mode") "fixed"}} checked{{end}}>Fixed size</label></div>
+<div class="revealed"><label for="readahead" class="sr-only">Readahead size</label><input id="readahead" name="readahead" value="{{$d.Val "readahead"}}" {{if $d.Err "readahead"}}aria-describedby="readahead-error" aria-invalid="true"{{end}}></div>
+{{template "ferr" dict "id" "readahead" "msg" ($d.Err "readahead")}}</fieldset>
+{{template "sfield" dict "d" $d "k" "metadata_timeout" "label" "Metadata timeout" "placeholder" "60s"}}
+{{template "sfield" dict "d" $d "k" "upstream_timeout" "label" "Upstream timeout" "placeholder" "10s"}}
+<div class="field"><span class="label">HTTP streams</span><label class="check"><input type="checkbox" class="switch" role="switch" name="passthrough_http"{{if $d.Val "passthrough_http"}} checked{{end}}> Pass through direct links</label></div>
+<div class="field"><span class="label">Upload to peers {{template "restart-badge"}}</span><label class="check"><input type="checkbox" class="switch" role="switch" name="upload"{{if $d.Val "upload"}} checked{{end}}> Share pieces with peers</label><small>Off often slows downloads</small></div>
+{{template "sfield" dict "d" $d "k" "seed_ratio" "label" "Seed ratio" "type" "number" "mode" "decimal" "help" "0 = stop after playback"}}
+{{template "sfield" dict "d" $d "k" "seed_time" "label" "Seed time" "placeholder" "24h"}}
+</div></section>
+
+<section class="card" id="network" aria-labelledby="network-title"><div class="card-head"><h2 id="network-title">Network</h2></div>
+<div class="form-grid pad">
+{{template "sfield" dict "d" $d "k" "torrent_port" "label" "Torrent port" "type" "number" "mode" "numeric" "restart" true "help" "0 = random"}}
+{{template "sfield" dict "d" $d "k" "gluetun_url" "label" "Gluetun control URL" "type" "url" "mode" "url" "restart" true "placeholder" "http://gluetun:8000" "help" "Empty = off"}}
+<div class="field span"><label for="gluetun_key">Gluetun API key {{template "restart-badge"}}</label><input id="gluetun_key" name="gluetun_key" type="password" autocomplete="off" placeholder="{{if $d.KeySet}}Saved (hidden){{else}}None{{end}}">
+{{if $d.KeySet}}<label class="check"><input type="checkbox" name="gluetun_key_clear" value="1"> Remove saved key</label>{{end}}</div>
+<div class="span flow"><div class="actions"><button type="submit" name="action" value="test-gluetun" class="compact" hx-post="/admin/settings/gluetun" hx-target="#gluetun-result" hx-include="closest form" data-pending="Testing…">Test Gluetun</button>{{template "pending"}}</div><div id="gluetun-result" aria-live="polite">{{template "gluetun" $d.Gluetun}}</div></div>
+</div></section>
+<div class="save-bar card"><span></span><button type="submit" class="primary" name="action" value="save">Save settings</button></div>
+</form>
+
+<section class="card" id="security" aria-labelledby="security-title"><div class="card-head"><h2 id="security-title">Security</h2></div>
+<div class="grid pad security-grid">
+<form method="post" action="/admin/settings/password" class="flow" novalidate aria-labelledby="pw-title"><h3 id="pw-title">Admin password</h3>
+<input type="text" name="username" autocomplete="username" value="{{$.Admin}}" hidden>
+<div class="field"><label for="current_password">Current password</label><input id="current_password" name="current_password" type="password" autocomplete="current-password"{{with index $d.PwErrors "current_password"}} aria-invalid="true" aria-describedby="current_password-error"{{end}}>{{template "ferr" dict "id" "current_password" "msg" (index $d.PwErrors "current_password")}}</div>
+<div class="field"><label for="new_password">New password</label><input id="new_password" name="new_password" type="password" autocomplete="new-password" aria-describedby="new_password-help{{with index $d.PwErrors "new_password"}} new_password-error{{end}}"{{with index $d.PwErrors "new_password"}} aria-invalid="true"{{end}}><small id="new_password-help">Min. 8; signs out other browsers</small>{{template "ferr" dict "id" "new_password" "msg" (index $d.PwErrors "new_password")}}</div>
+<div class="field"><label for="confirm_password">Confirm new password</label><input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password"{{with index $d.PwErrors "confirm_password"}} aria-invalid="true" aria-describedby="confirm_password-error"{{end}}>{{template "ferr" dict "id" "confirm_password" "msg" (index $d.PwErrors "confirm_password")}}</div>
+<div><button type="submit">Change password</button></div>
+</form>
+<div class="flow"><div class="split"><h3>Sessions</h3>{{if gt (len $d.Sessions) 1}}<form method="post" action="/admin/sessions/others"><button type="submit" class="compact">Sign out others</button></form>{{end}}</div>
+<ul class="divided session-list">{{range $d.Sessions}}<li class="line split"><div class="min-0"><strong class="wrap">{{if .S.UserAgent}}{{.S.UserAgent}}{{else}}Unknown browser{{end}}</strong><small class="help">{{.S.IP}} · {{when .S.LastSeen}}</small></div>{{if .Current}}<span class="badge amber">This one</span>{{else}}<form method="post" action="/admin/sessions/{{.S.ID}}/revoke"><button type="submit" class="ghost compact">Sign out</button></form>{{end}}</li>{{end}}</ul>
+</div>
+</div></section>
+</div>
+{{end}}

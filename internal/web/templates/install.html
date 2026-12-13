@@ -1,0 +1,20 @@
+{{define "content"}}{{$d := .D}}
+<section class="card public-card stack" aria-labelledby="install-title">
+{{if $d.Denied}}
+<div class="landing"><h1 id="install-title">Hi, {{$d.Name}}.</h1></div>
+<div class="flash warning" role="status">{{icon "alert"}}<div>{{$d.Denied}}</div></div>
+{{else}}
+<div class="landing"><h1 id="install-title">You’re in, {{$d.Name}}.</h1><p>Keep this link private.</p></div>
+<a class="btn primary wide" href="{{$d.StremioURL}}">{{icon "play"}} Install in Stremio</a>
+{{end}}
+<div class="flow">
+<p class="help">Tortuga: Addons → Add addon → paste this link.</p>
+{{template "copy" dict "id" "manifest" "label" "Your addon link" "value" $d.ManifestURL "button" "Copy link"}}
+{{if $d.QR}}<figure class="qr">{{$d.QR}}<figcaption class="help">Scan on another device</figcaption></figure>{{end}}
+</div>
+{{if or $d.Quota $d.Expires}}<dl class="facts divided">
+{{if $d.Quota}}<div class="line split"><dt class="muted">Data this {{if eq $d.Period "day"}}day{{else if eq $d.Period "week"}}week{{else}}month{{end}}</dt><dd class="num">{{size $d.Used}} of {{size $d.Quota}} · resets {{date $d.Resets}}</dd></div>{{end}}
+{{with $d.Expires}}<div class="line split"><dt class="muted">Access until</dt><dd class="num">{{datetime (deref .)}}</dd></div>{{end}}
+</dl>{{end}}
+</section>
+{{end}}

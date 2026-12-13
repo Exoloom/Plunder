@@ -15,10 +15,9 @@ FROM gcr.io/distroless/static:nonroot
 COPY --from=build /out/plunder /plunder
 # Owned by the nonroot user so a fresh named volume is writable.
 COPY --from=build --chown=65532:65532 /out/data /data
-ENV DATA_DIR=/data \
-    LISTEN_ADDR=:8080
 EXPOSE 8080 42069/tcp 42069/udp
 VOLUME /data
-# Long start period: behind gluetun, Plunder waits for the forwarded port before listening.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=2m CMD ["/plunder", "healthcheck"]
+# Plunder listens on :8080 and keeps its database in /data by default; pass --listen or --data
+# as the container command to change that. The healthcheck finds the port in /data/listen.addr.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s CMD ["/plunder", "healthcheck"]
 ENTRYPOINT ["/plunder"]

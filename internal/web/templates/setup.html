@@ -1,0 +1,70 @@
+{{define "inner-class"}}setup{{end}}
+{{define "content"}}{{$d := .D}}
+<section class="card public-card stack" aria-labelledby="setup-title">
+<div class="illustration art banner" aria-hidden="true">{{art "setup"}}</div>
+<div class="flow tight">
+<p class="kicker">Step {{$d.Step}} of 4</p>
+<ol class="stepper" aria-label="Setup progress">{{range $d.Steps}}<li{{if eq . $d.Step}} aria-current="step"{{else if lt . $d.Step}} class="done"{{end}}><span class="sr-only">Step {{.}}{{if eq . $d.Step}} (current){{else if lt . $d.Step}} (done){{end}}</span></li>{{end}}</ol>
+</div>
+{{if $d.Errors}}{{with index $d.Errors "_form"}}<div class="flash bad" role="alert">{{icon "alert"}}<div>{{.}}</div></div>{{end}}{{end}}
+
+{{if eq $d.Step 1}}
+<form method="post" action="/setup" class="stack" novalidate>
+<input type="hidden" name="step" value="1">{{if ge $d.W.Reached 3}}<input type="hidden" name="return" value="review">{{end}}
+<h1 id="setup-title">Admin account</h1>
+<div class="field"><label for="username">Username</label><input id="username" name="username" autocomplete="username" required value="{{$d.Val "username"}}"{{with $d.Err "username"}} aria-invalid="true" aria-describedby="username-error"{{end}}>{{template "ferr" dict "id" "username" "msg" ($d.Err "username")}}</div>
+<div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" aria-describedby="password-help{{with $d.Err "password"}} password-error{{end}}"{{with $d.Err "password"}} aria-invalid="true"{{end}}><small id="password-help">Min. 8 characters{{if $d.W.HasPassword}}; empty keeps the current one{{end}}</small>{{template "ferr" dict "id" "password" "msg" ($d.Err "password")}}</div>
+<div class="field"><label for="confirm">Confirm password</label><input id="confirm" name="confirm" type="password" autocomplete="new-password"{{with $d.Err "confirm"}} aria-invalid="true" aria-describedby="confirm-error"{{end}}>{{template "ferr" dict "id" "confirm" "msg" ($d.Err "confirm")}}</div>
+<div class="actions end-actions"><button type="submit" class="primary" name="action" value="continue">Continue {{icon "next"}}</button></div>
+</form>
+
+{{else if eq $d.Step 2}}
+<form method="post" action="/setup" class="stack" novalidate>
+{{template "default-submit" "continue"}}<input type="hidden" name="step" value="2">{{if ge $d.W.Reached 3}}<input type="hidden" name="return" value="review">{{end}}
+<h1 id="setup-title">Address and network</h1>
+<fieldset class="field switchable"><legend>Public URL</legend>
+<div class="segment"><label><input class="sr-only" type="radio" name="url_mode" value="auto"{{if ne ($d.Val "url_mode") "fixed"}} checked{{end}}>Automatic</label><label><input class="sr-only reveal-trigger" type="radio" name="url_mode" value="fixed"{{if eq ($d.Val "url_mode") "fixed"}} checked{{end}}>Fixed URL</label></div>
+<small class="concealed">Now <span class="mono">{{$d.Derived}}</span></small>
+<div class="revealed field"><label for="base_url" class="sr-only">Public URL</label><input id="base_url" name="base_url" type="url" inputmode="url" placeholder="https://plunder.example.com" value="{{or ($d.Val "base_url") $d.Derived}}" aria-describedby="base-help{{with $d.Err "base_url"}} base_url-error{{end}}"{{with $d.Err "base_url"}} aria-invalid="true"{{end}}><small id="base-help">For a domain or reverse proxy</small>{{template "ferr" dict "id" "base_url" "msg" ($d.Err "base_url")}}</div>
+</fieldset>
+<fieldset class="field switchable"><legend>Port forwarding</legend>
+<div class="segment"><label><input class="sr-only" type="radio" name="vpn" value="none"{{if ne ($d.Val "vpn") "gluetun"}} checked{{end}}>No port forwarding</label><label><input class="sr-only reveal-trigger" type="radio" name="vpn" value="gluetun"{{if eq ($d.Val "vpn") "gluetun"}} checked{{end}}>Gluetun</label></div>
+<div class="revealed stack inner-stack">
+<div class="field"><label for="gluetun_url">Gluetun control URL</label><input id="gluetun_url" name="gluetun_url" type="url" inputmode="url" placeholder="http://gluetun:8000" value="{{$d.Val "gluetun_url"}}"{{with $d.Err "gluetun_url"}} aria-invalid="true" aria-describedby="gluetun_url-error"{{end}}>{{template "ferr" dict "id" "gluetun_url" "msg" ($d.Err "gluetun_url")}}</div>
+<div class="field"><label for="gluetun_key">Gluetun API key <span class="quiet">(optional)</span></label><input id="gluetun_key" name="gluetun_key" type="password" autocomplete="off" placeholder="{{if $d.W.HasGluetunKey}}Saved (hidden){{else}}None{{end}}"></div>
+<div class="actions"><button type="submit" name="action" value="test" class="compact" hx-post="/setup/gluetun" hx-target="#gluetun-result" hx-include="closest form" data-pending="Testing…">Test</button>{{template "pending"}}</div>
+<div id="gluetun-result" aria-live="polite">{{template "gluetun" $d.Gluetun}}</div>
+</div>
+</fieldset>
+<div class="field"><label for="torrent_port">Torrent port</label><input id="torrent_port" name="torrent_port" type="number" inputmode="numeric" min="0" max="65535" value="{{$d.Val "torrent_port"}}" aria-describedby="port-help{{with $d.Err "torrent_port"}} torrent_port-error{{end}}"{{with $d.Err "torrent_port"}} aria-invalid="true"{{end}}><small id="port-help">Without Gluetun · 0 = random</small>{{template "ferr" dict "id" "torrent_port" "msg" ($d.Err "torrent_port")}}</div>
+<div class="split"><button type="submit" class="ghost" name="action" value="back">{{icon "back"}} Back</button><button type="submit" class="primary" name="action" value="continue">Continue {{icon "next"}}</button></div>
+</form>
+
+{{else if eq $d.Step 3}}
+<form method="post" action="/setup" class="stack" novalidate>
+{{template "default-submit" "add"}}<input type="hidden" name="step" value="3">{{if ge $d.W.Reached 3}}<input type="hidden" name="return" value="review">{{end}}
+<h1 id="setup-title">Upstream addons</h1>
+{{if $d.W.Upstreams}}<div class="card divided added-list" aria-label="Upstreams to add">{{range $i, $u := $d.W.Upstreams}}<div class="line split inset"><div class="identity"><span class="tile sea">{{icon "upstreams"}}</span><div><strong>{{or $u.Label $u.Name "Upstream"}}</strong><small class="help">{{if $u.Name}}{{$u.Name}} · {{end}}Upstream {{add $i 1}}</small></div></div><button type="submit" class="ghost compact" name="action" value="remove-{{$i}}" aria-label="Remove {{or $u.Label $u.Name "upstream"}}">Remove</button></div>{{end}}</div>{{end}}
+<div class="field"><label for="url">{{if $d.W.Upstreams}}Another addon URL{{else}}Addon URL{{end}}</label><input id="url" name="url" type="url" inputmode="url" class="mono-input" placeholder="https://torrentio.strem.fun/manifest.json" value="{{$d.Val "url"}}" autocomplete="off"{{with $d.Err "url"}} aria-invalid="true" aria-describedby="url-error"{{end}}>{{template "ferr" dict "id" "url" "msg" ($d.Err "url")}}</div>
+<div class="field"><label for="label">Label <span class="quiet">(optional)</span></label><input id="label" name="label" value="{{$d.Val "label"}}"></div>
+<div class="actions"><button type="submit" name="action" value="test" class="compact" hx-post="/setup/probe" hx-target="#probe-result" hx-include="closest form" data-pending="Testing…">Test</button><button type="submit" name="action" value="add" class="compact">{{icon "plus" "sm"}} Add</button>{{if and $d.Probe $d.Probe.Err ($d.Val "url")}}<button type="submit" name="action" value="force" class="compact destructive">Add anyway</button>{{end}}{{template "pending"}}</div>
+<div id="probe-result" aria-live="polite">{{template "probe" $d.Probe}}</div>
+<div class="split"><button type="submit" class="ghost" name="action" value="back">{{icon "back"}} Back</button><div class="actions"><button type="submit" class="primary" name="action" value="continue">{{if $d.W.Upstreams}}Continue{{else}}Skip for now{{end}} {{icon "next"}}</button></div></div>
+</form>
+
+{{else}}
+<form method="post" action="/setup" class="stack">
+<input type="hidden" name="step" value="4">
+<div class="flow tight"><h1 id="setup-title">Review</h1><p class="muted">Nothing is saved until you finish.</p></div>
+<dl class="review divided">
+<div class="line split"><div><dt>Admin account</dt><dd>{{$d.W.Username}}</dd></div><a href="/setup?step=1" aria-label="Edit admin account">Edit</a></div>
+<div class="line split"><div><dt>Public URL</dt><dd>{{if $d.W.FixedURL}}<span class="mono">{{$d.W.BaseURL}}</span>{{else}}Automatic{{end}}</dd></div><a href="/setup?step=2" aria-label="Edit public URL">Edit</a></div>
+<div class="line split"><div><dt>Port forwarding</dt><dd>{{if $d.W.Gluetun}}Gluetun · <span class="mono">{{$d.W.GluetunURL}}</span>{{else}}None · port {{$d.W.TorrentPort}}{{end}}</dd></div><a href="/setup?step=2" aria-label="Edit port forwarding">Edit</a></div>
+<div class="line split"><div><dt>Upstreams</dt><dd>{{if $d.W.Upstreams}}{{range $i, $u := $d.W.Upstreams}}{{if $i}}, {{end}}{{or $u.Label $u.Name "Upstream"}}{{end}}{{else}}None{{end}}</dd></div><a href="/setup?step=3" aria-label="Edit upstreams">Edit</a></div>
+<div class="line"><dt>Defaults</dt><dd>{{size $d.S.CacheSize}} cache · upload {{if $d.S.Upload}}on{{else}}off{{end}} · seed to {{$d.S.SeedRatio}} or {{dur $d.S.SeedTime}}</dd></div>
+</dl>
+<div class="split"><a class="btn ghost" href="/setup?step=3">{{icon "back"}} Back</a><button type="submit" class="primary" name="action" value="finish">Finish setup</button></div>
+</form>
+{{end}}
+</section>
+{{end}}

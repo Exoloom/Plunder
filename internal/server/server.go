@@ -1,10 +1,9 @@
-// Package server exposes Plunder over HTTP: the Stremio addon endpoints, the torrent-backed file
-// streams they point to, and the admin dashboard.
+// Package server exposes Plunder's Stremio addon over HTTP: per-user manifest and stream lists,
+// and the torrent-backed file streams they point to.
 package server
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,201 +16,82 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 
 	"plunder/internal/addon"
-	"plunder/internal/config"
+	"plunder/internal/app"
 	"plunder/internal/engine"
-	"plunder/internal/reload"
+	"plunder/internal/store"
 )
 
 const maxTrackersPerRequest = 30
 
-type Options struct {
-	Config    *config.Config
-	Engine    *engine.Engine
-	Upstreams *addon.Upstreams
-	Log       *slog.Logger
-	Version   string
-	// The port peers reach this server on, and whether it is gluetun's forwarded port.
-	TorrentPort   int
-	PortForwarded bool
-}
-
 type Server struct {
-	cfg       *config.Config // settings that need a restart; people and the admin token are in access
-	engine    *engine.Engine
-	upstreams *addon.Upstreams
-	rewriter  addon.Rewriter
-	log       *slog.Logger
-	version   string
-	started   time.Time
+	app *app.App
+	log *slog.Logger
 
-	torrentPort   int
-	portForwarded bool
-
-	// Who may stream and who may sign in to the dashboard. Swapped whole by Apply.
-	access atomic.Pointer[access]
 	// Numbers stream requests so a request's open and closed log lines can be matched.
 	streamSeq atomic.Uint64
-	tracker   tracker
-	rates     rateMeter
-	compose   atomic.Pointer[ComposeStatus]
 }
 
-type access struct {
-	users []config.User
-	// The dashboard's sign-in token, and the key its session cookies are signed with. Both are
-	// empty when the dashboard is off.
-	adminToken string
-	sessionKey []byte
+func New(a *app.App) *Server {
+	return &Server{app: a, log: a.Log.With("component", "http")}
 }
 
-func newAccess(c *config.Config) *access {
-	a := &access{users: c.Users, adminToken: c.AdminToken}
-	if c.AdminToken != "" {
-		a.sessionKey = deriveKey(c.AdminToken)
-	}
-	return a
-}
-
-func New(o Options) *Server {
-	s := &Server{
-		cfg:       o.Config,
-		engine:    o.Engine,
-		upstreams: o.Upstreams,
-		rewriter: addon.Rewriter{
-			BaseURL:         o.Config.BaseURL,
-			PassthroughHTTP: o.Config.PassthroughHTTP,
-		},
-		log:           o.Log,
-		version:       o.Version,
-		started:       time.Now(),
-		torrentPort:   o.TorrentPort,
-		portForwarded: o.PortForwarded,
-	}
-	s.access.Store(newAccess(o.Config))
-	return s
-}
-
+// Handler serves /{token}/manifest.json, /{token}/stream/… and /{token}/play/….
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", s.index)
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /{token}/manifest.json", s.auth(s.manifest))
 	mux.HandleFunc("GET /{token}/stream/{type}/{id}", s.auth(s.streams))
 	mux.HandleFunc("GET /{token}/play/{infohash}/{file}", s.auth(s.play))
 	mux.HandleFunc("GET /{token}/play/{infohash}/{file}/{name}", s.auth(s.play))
-	mux.HandleFunc("GET /admin", s.adminOnly(func(w http.ResponseWriter, _ *http.Request) { seeOther(w, "admin/") }))
-	mux.HandleFunc("GET /admin/{$}", s.adminOnly(s.dashboard))
-	mux.HandleFunc("POST /admin/login", s.adminOnly(s.login))
-	mux.HandleFunc("POST /admin/logout", s.adminOnly(s.logout))
-	mux.HandleFunc("GET /admin/status.json", s.adminOnly(s.statusJSON))
 	return cors(mux)
 }
 
-// caller is who a request's token belongs to.
-type caller struct {
-	name  string
-	token string
-}
+type userHandler func(http.ResponseWriter, *http.Request, store.User)
 
-// callerHandler serves a request from c.
-type callerHandler func(w http.ResponseWriter, r *http.Request, c caller)
-
-func (s *Server) index(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Write([]byte("Plunder is running. Install the addon from <BASE_URL>/<your token>/manifest.json\n"))
-}
-
-// auth passes a request on to next with whoever its token path segment belongs to. Unknown tokens
-// get 404 rather than 401, so the server doesn't confirm that a path is guarded.
-func (s *Server) auth(next callerHandler) http.HandlerFunc {
+// auth resolves the token path segment to a user. Unknown tokens get 404 rather than 401 so the
+// server doesn't confirm that a path is guarded.
+func (s *Server) auth(next userHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		c, ok := s.callerFor(r.PathValue("token"))
-		if !ok {
+		u, err := s.app.Store.UserByToken(r.Context(), r.PathValue("token"))
+		if err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				s.log.Error("looking up user", "err", err)
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
 			http.NotFound(w, r)
 			return
 		}
-		s.tracker.seen(c.name, clientIP(r))
-		next(w, r, c)
+		s.app.Seen(u)
+		next(w, r, u)
 	}
 }
 
-// callerFor finds who token belongs to. It compares against every token in constant time, so
-// response times don't reveal whether a guess came close to someone's token.
-func (s *Server) callerFor(token string) (caller, bool) {
-	var match caller
-	found := 0
-	for _, u := range s.access.Load().users {
-		eq := subtle.ConstantTimeCompare([]byte(token), []byte(u.Token))
-		if eq == 1 {
-			match = caller{name: u.Name, token: u.Token}
-		}
-		found |= eq
+// access answers 500 itself when the user's limits can't be read.
+func (s *Server) access(w http.ResponseWriter, r *http.Request, u store.User) (app.Access, bool) {
+	acc, err := s.app.Access(r.Context(), u)
+	if err != nil {
+		s.log.Error("reading user limits", "user", u.Name, "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return app.Access{}, false
 	}
-	return match, found == 1
+	return acc, true
 }
 
-// ComposeStatus is what the dashboard says about the compose file.
-type ComposeStatus struct {
-	File         string   // empty when its folder isn't mounted
-	Error        string   // why the latest edit isn't applied
-	NeedsRestart []string // saved settings that apply when the container is recreated
-}
-
-// SetCompose updates what the dashboard says about the compose file.
-func (s *Server) SetCompose(st ComposeStatus) { s.compose.Store(&st) }
-
-// Apply switches to next's people and admin token while running, after the compose file was
-// saved. People who were removed, or whose token changed, lose access at once and their open
-// streams end.
-func (s *Server) Apply(next *config.Config) reload.Result {
-	// Swapped before ending streams, so a stream starting meanwhile fails its token check.
-	old := s.access.Swap(newAccess(next))
-	byName := func(users []config.User) map[string]config.User {
-		m := make(map[string]config.User, len(users))
-		for _, u := range users {
-			m[strings.ToLower(u.Name)] = u
-		}
-		return m
+func (s *Server) manifest(w http.ResponseWriter, r *http.Request, u store.User) {
+	acc, ok := s.access(w, r, u)
+	if !ok {
+		return
 	}
-	before, after := byName(old.users), byName(next.Users)
-
-	var res reload.Result
-	for _, u := range old.users {
-		switch n, kept := after[strings.ToLower(u.Name)]; {
-		case !kept:
-			res.Removed = append(res.Removed, u.Name)
-			res.StreamsEnded += s.tracker.revoke(u.Token)
-		case n.Token != u.Token:
-			res.NewToken = append(res.NewToken, n.Name)
-			res.StreamsEnded += s.tracker.revoke(u.Token)
-		}
-	}
-	for _, u := range next.Users {
-		if _, existed := before[strings.ToLower(u.Name)]; !existed {
-			res.Added = append(res.Added, u.Name)
-		}
-	}
-	res.AdminTokenChanged = old.adminToken != next.AdminToken
-
-	keep := make(map[string]bool, len(after))
-	for name := range after {
-		keep[name] = true
-	}
-	s.tracker.forget(keep)
-	return res
-}
-
-func (s *Server) manifest(w http.ResponseWriter, _ *http.Request, _ caller) {
-	types, idPrefixes := s.upstreams.Supported()
+	types, idPrefixes := s.app.Upstreams().Supported(app.AllowedUpstreams(acc.Limits))
 	m := map[string]any{
 		"id":          "community.plunder",
-		"version":     manifestVersion(s.version),
+		"version":     manifestVersion(s.app.Version),
 		"name":        "Plunder",
 		"description": "Streams torrents from your upstream addons through your own server, as plain HTTP.",
+		"logo":        s.app.BaseURL(r) + "/static/brand/icon-512.png",
 		"resources":   []string{"stream"},
 		"types":       types,
 		"catalogs":    []any{},
@@ -225,29 +105,36 @@ func (s *Server) manifest(w http.ResponseWriter, _ *http.Request, _ caller) {
 	writeJSON(w, m)
 }
 
-func (s *Server) streams(w http.ResponseWriter, r *http.Request, c caller) {
+func (s *Server) streams(w http.ResponseWriter, r *http.Request, u store.User) {
 	typ := r.PathValue("type")
 	id, ok := strings.CutSuffix(r.PathValue("id"), ".json")
 	if !ok || id == "" || typ == "" {
 		http.NotFound(w, r)
 		return
 	}
-	upstream := s.upstreams.Streams(r.Context(), typ, id)
-	out := s.rewriter.Rewrite(upstream, c.token)
-	s.log.Info("streams", "user", c.name, "type", typ, "id", id, "upstream", len(upstream), "returned", len(out))
+	acc, ok := s.access(w, r, u)
+	if !ok {
+		return
+	}
+	base := s.app.BaseURL(r)
+	if acc.Denied != "" {
+		// Players show a stream's title, so this is how the user learns why nothing plays.
+		writeJSON(w, map[string]any{"streams": []any{map[string]any{
+			"name":        "Plunder",
+			"title":       "⚠ " + acc.Denied,
+			"externalUrl": base + "/u/" + u.Token,
+		}}})
+		return
+	}
+	upstream := s.app.Upstreams().Streams(r.Context(), typ, id, app.AllowedUpstreams(acc.Limits))
+	rw := addon.Rewriter{BaseURL: base, Token: u.Token, PassthroughHTTP: s.app.Settings().PassthroughHTTP}
+	out := rw.Rewrite(upstream)
+	s.log.Info("streams", "user", u.Name, "type", typ, "id", id, "upstream", len(upstream), "returned", len(out))
 	writeJSON(w, map[string]any{"streams": out})
 }
 
-func (s *Server) play(w http.ResponseWriter, r *http.Request, c caller) {
+func (s *Server) play(w http.ResponseWriter, r *http.Request, u store.User) {
 	start := time.Now()
-	r, live, done := s.tracker.start(w, r, c)
-	defer done()
-	// A reload that landed between auth and start couldn't end this stream, so check again now.
-	if _, ok := s.callerFor(c.token); !ok {
-		http.NotFound(w, r)
-		return
-	}
-	log := s.log.With("user", c.name)
 	ihHex := strings.ToLower(r.PathValue("infohash"))
 	if b, err := hex.DecodeString(ihHex); err != nil || len(b) != 20 {
 		http.Error(w, "invalid infohash", http.StatusBadRequest)
@@ -256,8 +143,9 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request, c caller) {
 	ih := metainfo.NewHashFromHex(ihHex)
 
 	fileIdx := -1
-	if v := r.PathValue("file"); v != "auto" {
-		n, err := strconv.Atoi(v)
+	fileParam := r.PathValue("file")
+	if fileParam != "auto" {
+		n, err := strconv.Atoi(fileParam)
 		if err != nil || n < 0 {
 			http.Error(w, "file must be an index or \"auto\"", http.StatusBadRequest)
 			return
@@ -269,17 +157,66 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request, c caller) {
 	if len(trackers) > maxTrackersPerRequest {
 		trackers = trackers[:maxTrackersPerRequest]
 	}
+	upstreamID, _ := strconv.ParseInt(q.Get("up"), 10, 64)
 
-	t, release, err := s.engine.Acquire(r.Context(), ih, trackers, s.cfg.MetadataTimeout)
+	acc, ok := s.access(w, r, u)
+	if !ok {
+		return
+	}
+	if acc.Denied != "" {
+		http.Error(w, acc.Denied, http.StatusForbidden)
+		return
+	}
+	req := app.PlayRequest{
+		User:       u,
+		Limits:     acc.Limits,
+		InfoHash:   ihHex,
+		FileIdx:    fileIdx,
+		UpstreamID: upstreamID,
+		ClientIP:   app.ClientIP(r),
+		UserAgent:  r.UserAgent(),
+		Start:      start,
+	}
+	if fileIdx < 0 {
+		req.FileHint = q.Get("fn")
+	}
+	// Checked before the torrent is added, so a user over a limit can't make the server fetch one.
+	if err := s.app.CheckPlayback(req); err != nil {
+		playError(w, err)
+		return
+	}
+	eng := s.app.Engine()
+	if eng == nil {
+		w.Header().Set("Retry-After", "10")
+		http.Error(w, "Plunder is starting", http.StatusServiceUnavailable)
+		return
+	}
+
+	ctx := r.Context()
+	var stream *app.Stream
+	// HEAD probes don't count as playback.
+	if r.Method == http.MethodGet {
+		var err error
+		if stream, err = s.app.StartPlayback(ctx, req); err != nil {
+			playError(w, err)
+			return
+		}
+		defer stream.Close()
+		ctx = stream.Context()
+		r = r.WithContext(ctx)
+	}
+
+	metadataTimeout := s.app.Settings().MetadataTimeout
+	t, release, err := eng.Acquire(ctx, ih, trackers, metadataTimeout)
 	if err != nil {
 		switch {
 		case errors.Is(err, context.Canceled):
-			// Client went away.
+			// Client went away, or the stream was stopped.
 		case errors.Is(err, engine.ErrMetadataTimeout):
-			log.Warn("no metadata from peers", "infohash", ihHex, "timeout", s.cfg.MetadataTimeout)
+			s.log.Warn("no metadata from peers", "infohash", ihHex, "timeout", metadataTimeout)
 			http.Error(w, "timed out fetching torrent metadata (no peers?)", http.StatusGatewayTimeout)
 		default:
-			log.Error("adding torrent", "infohash", ihHex, "err", err)
+			s.log.Error("adding torrent", "infohash", ihHex, "err", err)
 			http.Error(w, "could not add torrent", http.StatusInternalServerError)
 		}
 		return
@@ -292,12 +229,12 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 
-	s.engine.PrefetchVideo(t, f)
+	eng.PrefetchVideo(t, f)
 
-	readahead := engine.ReadaheadFor(f.Length(), t.Info().PieceLength, s.cfg.Readahead)
+	readahead := engine.ReadaheadFor(f.Length(), t.Info().PieceLength, s.app.Settings().Readahead)
 	reader := f.NewReader()
 	defer reader.Close()
-	reader.SetContext(r.Context())
+	reader.SetContext(ctx)
 	// Return data as soon as it arrives instead of waiting for whole verified pieces: lower
 	// latency on start and after seeks.
 	reader.SetResponsive()
@@ -310,21 +247,36 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request, c caller) {
 	// Stable per file, so players can resume with If-Range.
 	w.Header().Set("ETag", `"`+ihHex+"-"+strconv.Itoa(indexOf(t.Files(), f))+`"`)
 
-	s.tracker.describe(live, t.InfoHash().HexString(), name, f.Length(), rangeStart(r.Header.Get("Range"), f.Length()))
-	s.serveMetered(log, w, r, t, f.Length(), name, readahead, content, start, live)
+	peers := func() int { return t.Stats().ActivePeers }
+	if stream != nil {
+		stream.SetMedia(t.Name(), name, peers)
+		w = stream.Writer(w)
+	}
+	s.serveMetered(w, r, u, stream, peers, f.Length(), name, readahead, content, start)
+}
+
+func playError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, app.ErrStreamLimit), errors.Is(err, app.ErrTorrentLimit):
+		http.Error(w, err.Error(), http.StatusTooManyRequests)
+	case errors.Is(err, app.ErrStopped):
+		http.Error(w, err.Error(), http.StatusForbidden)
+	default:
+		w.Header().Set("Retry-After", "10")
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	}
 }
 
 // serveMetered streams the file and logs the request: an "open" line with where playback starts,
 // and a "closed" line with throughput, time to first byte and stalls. Players also send HEAD
 // probes; those are logged at debug level only.
-func (s *Server) serveMetered(log *slog.Logger, w http.ResponseWriter, r *http.Request, t *torrent.Torrent,
-	size int64, name string, readahead engine.Readahead, content io.ReadSeeker, start time.Time, live *liveStream) {
+func (s *Server) serveMetered(w http.ResponseWriter, r *http.Request, u store.User, stream *app.Stream,
+	peers func() int, size int64, name string, readahead engine.Readahead, content io.ReadSeeker, start time.Time) {
 	level := slog.LevelInfo
 	if r.Method == http.MethodHead {
 		level = slog.LevelDebug
 	}
-	log = log.With("stream", s.streamSeq.Add(1), "file", name)
-	peers := func() int { return t.Stats().ActivePeers }
+	log := s.log.With("stream", s.streamSeq.Add(1), "user", u.Name, "file", name)
 
 	log.Log(r.Context(), level, "stream open",
 		"at", percent(rangeStart(r.Header.Get("Range"), size), size),
@@ -334,19 +286,17 @@ func (s *Server) serveMetered(log *slog.Logger, w http.ResponseWriter, r *http.R
 		"peers", peers())
 
 	m := newStreamMeter(start)
-	m.live = &live.sent
 	m.onStall = func(d time.Duration) {
 		log.Warn("stream stalled waiting for torrent data", "waited", roundDur(d), "peers", peers())
+		if stream != nil {
+			stream.Stall(d)
+		}
 	}
 	http.ServeContent(m.writer(w), r, name, time.Time{}, m.reader(content))
 
 	elapsed := time.Since(start)
-	outcome := m.outcome(r.Context().Err() != nil)
-	if errors.Is(context.Cause(r.Context()), errRevoked) {
-		outcome = "revoked"
-	}
 	log.Log(context.Background(), level, "stream closed",
-		"outcome", outcome,
+		"outcome", m.outcome(r.Context().Err() != nil),
 		"sent", humanBytes(m.sent),
 		"took", roundDur(elapsed),
 		"rate", m.rate(elapsed-m.firstByte),
@@ -363,14 +313,9 @@ func writeJSON(w http.ResponseWriter, v any) {
 	enc.Encode(v)
 }
 
-// cors allows browser-based clients (Stremio Web) to call the addon and stream endpoints. The
-// dashboard is for this site only.
+// cors allows browser-based clients (Stremio Web) to call the addon and stream endpoints.
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/admin" || strings.HasPrefix(r.URL.Path, "/admin/") {
-			next.ServeHTTP(w, r)
-			return
-		}
 		h := w.Header()
 		h.Set("Access-Control-Allow-Origin", "*")
 		h.Set("Access-Control-Allow-Headers", "*")

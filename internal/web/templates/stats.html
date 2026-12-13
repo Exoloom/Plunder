@@ -1,0 +1,30 @@
+{{define "content"}}{{$d := .D}}
+<header class="page-head"><div><h1>Usage stats</h1><p>Times in {{zone}}</p></div>
+<form method="get" action="/admin/stats" class="actions range-form"><input type="hidden" name="tab" value="{{$d.Tab}}">{{if $d.UserID}}<input type="hidden" name="user" value="{{$d.UserID}}">{{end}}
+<fieldset class="segment"><legend class="sr-only">Time range</legend>{{range $d.Ranges}}<label{{if not .Available}} class="unavailable" title="Not kept"{{end}}><input class="sr-only" type="radio" name="range" value="{{.Key}}" data-autosubmit{{if eq .Key $d.Range.Key}} checked{{end}}{{if not .Available}} disabled{{end}}>{{.Label}}</label>{{end}}</fieldset>
+<button type="submit" class="compact no-js-only">Show</button></form></header>
+<div class="stack">
+<section class="stats" aria-label="Totals for the last {{$d.Range.Label}}">
+<article class="card stat"><div class="split">Data served<span class="tile sea">{{icon "pulse" "sm"}}</span></div>{{$s := split (size $d.Served)}}<div class="stat-row"><span class="value">{{index $s 0}} <small>{{index $s 1}}</small></span></div></article>
+<article class="card stat"><div class="split">Finished plays<span class="tile amber">{{icon "play" "sm"}}</span></div><div class="stat-row"><span class="value">{{$d.Plays}}</span></div></article>
+<article class="card stat"><div class="split">Avg. first byte<span class="tile info">{{icon "clock" "sm"}}</span></div>{{if $d.HasFB}}{{$f := split (secs $d.FirstByte)}}<div class="stat-row"><span class="value">{{index $f 0}} <small>{{index $f 1}}</small></span></div>{{else}}<div class="stat-row"><span class="value">—</span></div>{{end}}</article>
+<article class="card stat"><div class="split">Stalls<span class="tile amber">{{icon "alert" "sm"}}</span></div><div class="stat-row"><span class="value">{{$d.Stalls}}</span></div></article>
+</section>
+<div class="chart-grid-2">{{range $d.Charts}}<section class="card chart-card" aria-labelledby="{{.ID}}-h"><div class="card-head"><h2 id="{{.ID}}-h" class="h3">{{.Title}}</h2></div>{{if gt (len .Legend) 1}}{{template "legend" .Legend}}{{end}}{{template "chart" .}}{{template "chart-data" .}}</section>{{end}}</div>
+
+<section class="card" aria-labelledby="breakdown-title"><div class="card-head"><h2 id="breakdown-title">Breakdown</h2></div>
+<nav class="tabs inset" aria-label="Break down by"><a href="{{$d.Link "tab" "users"}}"{{if eq $d.Tab "users"}} aria-current="page"{{end}}>Users</a><a href="{{$d.Link "tab" "upstreams"}}"{{if eq $d.Tab "upstreams"}} aria-current="page"{{end}}>Upstreams</a><a href="{{$d.Link "tab" "titles"}}"{{if eq $d.Tab "titles"}} aria-current="page"{{end}}>Titles</a></nav>
+{{if $d.Breakdown}}<table role="table" class="responsive" aria-label="Playback by {{$d.Tab}}"><thead><tr><th scope="col">{{if eq $d.Tab "users"}}User{{else if eq $d.Tab "upstreams"}}Upstream{{else}}Title{{end}}</th><th scope="col" class="end">Plays</th><th scope="col" class="end">Served</th><th scope="col" class="end">Avg. first byte</th><th scope="col" class="end">Stalls</th></tr></thead>
+<tbody>{{range $d.Breakdown}}<tr><td><div class="file"><strong>{{if and (eq $d.Tab "users") .ID}}<a class="name" href="/admin/users/{{.ID}}">{{.Key}}</a>{{else}}{{.Key}}{{end}}</strong></div></td><td data-label="Plays" class="end num">{{.Plays}}</td><td data-label="Served" class="end num">{{size .Bytes}}</td><td data-label="Avg. first byte" class="end num">{{secs .AvgFirstByte}}</td><td data-label="Stalls" class="end num">{{.Stalls}}</td></tr>{{end}}</tbody></table>
+{{else}}<p class="empty">No playbacks</p>{{end}}
+</section>
+
+<section class="card" id="history" aria-labelledby="history-title"><div class="card-head"><h2 id="history-title">Playback history</h2>
+<form method="get" action="/admin/stats#history" class="actions"><input type="hidden" name="range" value="{{$d.Range.Key}}"><input type="hidden" name="tab" value="{{$d.Tab}}"><label for="hist-user" class="sr-only">User</label><select id="hist-user" name="user" class="fit" data-autosubmit><option value="">All users</option>{{range $d.Users}}<option value="{{.ID}}"{{if eq .ID $d.UserID}} selected{{end}}>{{.Name}}</option>{{end}}</select><button type="submit" class="compact no-js-only">Filter</button></form></div>
+{{if $d.History}}<table role="table" class="responsive" aria-label="Playback history"><thead><tr><th scope="col">File</th><th scope="col">User</th><th scope="col">Source</th><th scope="col">Ended</th><th scope="col">Duration</th><th scope="col" class="end">Served</th><th scope="col" class="end">First byte</th><th scope="col" class="end">Stalls</th></tr></thead>
+<tbody>{{range $d.History}}<tr><td><div class="file"><strong>{{or .FileName .TorrentName}}</strong>{{if and .FileName .TorrentName}}<small>{{.TorrentName}}</small>{{end}}</div></td><td data-label="User"><a href="/admin/users/{{.UserID}}">{{.UserName}}</a></td><td data-label="Source">{{with .UpstreamID}}{{or (index $d.Upstreams (deref64 .)) "Unknown"}}{{else}}<span class="quiet">Unknown</span>{{end}}</td><td data-label="Ended">{{when .EndedAt}}</td><td data-label="Duration" class="num">{{elapsed (.EndedAt.Sub .StartedAt)}}</td><td data-label="Served" class="end num">{{size .BytesSent}}</td><td data-label="First byte" class="end num">{{secs .FirstByte}}</td><td data-label="Stalls" class="end num">{{.Stalls}}</td></tr>{{end}}</tbody></table>
+<footer class="card-foot"><small>Page {{$d.Page}}</small><div class="actions">{{if gt $d.Page 1}}<a class="btn compact" href="{{$d.Link "page" (printf "%d" (add $d.Page -1))}}#history">{{icon "back" "sm"}}Previous</a>{{end}}{{if $d.More}}<a class="btn compact" href="{{$d.Link "page" (printf "%d" (add $d.Page 1))}}#history">Next {{icon "next" "sm"}}</a>{{end}}</div></footer>
+{{else}}<div class="empty"><span>No playbacks</span>{{if $d.UserID}}<a class="btn compact" href="{{$d.Link "user" ""}}#history">Clear filters</a>{{end}}</div>{{end}}
+</section>
+</div>
+{{end}}

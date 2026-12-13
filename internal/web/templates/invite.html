@@ -1,0 +1,12 @@
+{{define "content"}}{{$d := .D}}
+<section class="card public-card stack" aria-labelledby="invite-title">
+<div class="illustration art" aria-hidden="true">{{art "invite-A"}}</div>
+{{if $d.Name}}
+<div class="landing"><h1 id="invite-title">You’re invited, {{$d.Name}}.</h1><p>Accept to get your Plunder install link.</p></div>
+<form method="post" action="/invite/{{$d.Code}}"><button class="primary wide" type="submit">Accept invite {{icon "next"}}</button></form>
+{{else}}
+<div class="landing"><h1 id="invite-title">Invite no longer valid</h1><p>Ask whoever sent it for a new one.</p></div>
+{{end}}
+</section>
+{{if and $d.Name $d.Expires}}<small class="actions quiet">{{icon "clock" "sm"}}Expires {{datetime (deref $d.Expires)}}</small>{{end}}
+{{end}}

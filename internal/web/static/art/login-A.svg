@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 800" preserveAspectRatio="xMidYMid slice" role="img" aria-labelledby="la-title">
+  <!-- Theme: --ill-sky (zenith), --ill-haze (horizon), --ill-far (headlands), --ill-ink (silhouettes), --ill-sea (deep water), --ill-swell (shallows), --ill-foam (highlights), --ill-gold (lamplight), --ill-paper (ivory). -->
+  <title id="la-title">A lighthouse keeping watch over a quiet harbor</title>
+  <defs>
+    <linearGradient id="la-sky" x2="0" y2="1">
+      <stop stop-color="var(--ill-sky,#09152e)"/><stop offset=".49" stop-color="var(--ill-sky,#09152e)"/><stop offset="1" stop-color="var(--ill-haze,#397f8a)"/>
+    </linearGradient>
+    <linearGradient id="la-water" x2="0" y2="1"><stop stop-color="var(--ill-swell,#217886)"/><stop offset=".34" stop-color="var(--ill-sea,#103453)"/><stop offset="1" stop-color="var(--ill-ink,#071628)"/></linearGradient>
+    <linearGradient id="la-ray" x2="1" y2="0"><stop stop-color="var(--ill-gold,#ffbd54)" stop-opacity=".04"/><stop offset="1" stop-color="var(--ill-paper,#fff0bf)" stop-opacity=".8"/></linearGradient>
+    <radialGradient id="la-glow"><stop stop-color="var(--ill-paper,#fff0bf)"/><stop offset=".19" stop-color="var(--ill-gold,#ffbd54)" stop-opacity=".84"/><stop offset="1" stop-color="var(--ill-gold,#ffbd54)" stop-opacity="0"/></radialGradient>
+    <path id="la-star" d="M0-7 1.3-1.4 6 0 1.3 1.2 0 7-1.3 1.2-6 0-1.3-1.4Z"/>
+    <path id="la-gull" d="M0 0q7-3 13 3 4-7 15-6-10 2-14 10Q8 1 0 0Z"/>
+  </defs>
+  <path fill="url(#la-sky)" d="M0 0h560v458H0z"/>
+  <g stroke="var(--ill-foam,#83d4c9)" fill="none" opacity=".15">
+    <circle cx="322" cy="338" r="256" stroke-dasharray="1 8"/><circle cx="322" cy="338" r="250" stroke-width=".6"/>
+    <path d="m94 220 59-61 61 24 68-60 39 15 58-38"/>
+  </g>
+  <g fill="var(--ill-paper,#fff0bf)">
+    <path opacity=".68" d="M55 108h2v2h-2zm61-70h1.5v1.5H116zm69 39h2v2h-2zm45 35h1v1h-1zm97-66h2v2h-2zm91 100h2v2h-2zm59 119h2v2h-2zm-49-33h1v1h-1zM34 290h2v2h-2zm107-49h1v1h-1zm42 34h2v2h-2zm38-57h1v1h-1zm38 30h2v2h-2zm122-64h1v1h-1zm142-56h2v2h-2zm-210 62h1.5v1.5H313zm-256-8h2v2h-2zm433 1h2v2h-2zm-89-120h2v2h-2z"/>
+    <use href="#la-star" x="153" y="159"/><use href="#la-star" x="282" y="123"/><use href="#la-star" x="94" y="220"/><use href="#la-star" x="379" y="100"/><use href="#la-star" x="359" y="254"/><use href="#la-star" x="474" y="81"/>
+    <circle cx="214" cy="183" r="2"/><circle cx="321" cy="138" r="2"/><circle cx="131" cy="316" r="1.8"/><circle cx="400" cy="315" r="1.5"/><circle cx="270" cy="287" r="1.5"/>
+  </g>
+  <g fill="var(--ill-foam,#83d4c9)" opacity=".16">
+    <path d="M0 265c46-9 58-1 75 4 20 5 54 3 64 7H0zm560 12c-63-1-65 12-110 14l-78 3h188zM0 353c18 1 24-7 49-7s28 10 54 10l75 3H0zm560-13c-37-4-39 6-76 9l-57 2h133z"/>
+    <path d="M58 282h45l-36 2zm237-17h69l-44 2zm158 35h69l-33 2zM38 365h92l-72 2z"/>
+  </g>
+  <path d="M322 339 0 244v88z" fill="url(#la-ray)"/>
+  <path d="m322 339-282-73 279 68z" fill="var(--ill-paper,#fff0bf)" opacity=".18"/>
+  <path d="m323 337 237 25v29z" fill="url(#la-ray)" opacity=".15"/>
+  <g fill="var(--ill-ink,#071628)"><use href="#la-gull" x="165" y="341"/><use href="#la-gull" transform="translate(202 330) scale(.64)"/><use href="#la-gull" transform="translate(188 354) scale(.48)"/></g>
+  <path fill="var(--ill-far,#29536a)" d="M0 382q37-16 78 13t49 20l22 4 20 10 38 8 64 22H0zm560-14-46 17-28 25-32 8-53 40h159z"/>
+  <path fill="var(--ill-sea,#103453)" d="m0 399 27 3 36 25 22 4 23 14 48 10H0zm560 9-45 19-44 10-13 12-42 9h144z"/>
+  <path fill="url(#la-water)" d="M0 454h560v346H0z"/>
+  <g fill="var(--ill-foam,#83d4c9)"><path opacity=".62" d="M0 454h560l-42 2H84zm70 8h90l-33 2zm-70 8h106l-72 2zm119 0h88l-70 3zm349-5h92v3zm-35 9h78l-50 2z"/>
+    <path opacity=".32" d="m0 487 78-2 68 3-99 2zm183 6 113-4-64 6zm201-5 69-2 71 4-74 1zM64 508l72-3 64 3-53 2zm281 5 115-4 36 4zm-43 13 83-1-62 4z"/>
+  </g>
+  <!-- Keeper's cottage and winding steps -->
+  <path fill="var(--ill-ink,#071628)" d="m255 416 17-13h26l14 15h-4v18h-49v-20zm35-13v-10h5v12z"/>
+  <path fill="var(--ill-paper,#fff0bf)" d="m260 417 12-10 11 10v12h-23z"/>
+  <path fill="var(--ill-sea,#103453)" d="M268 418h7v10h-7z"/>
+  <path fill="var(--ill-gold,#ffbd54)" d="M287 418h4v5h-4zm8 0h4v5h-4z"/>
+  <!-- Masonry and lantern -->
+  <path fill="var(--ill-ink,#071628)" d="M304 349h36l-3 8-4 3 9 69h-42l11-69-5-3z"/>
+  <path fill="var(--ill-paper,#fff0bf)" d="M312 360h17l3 68h-30z"/>
+  <path fill="var(--ill-gold,#ffbd54)" d="M312 360h4l-6 68h-8z"/>
+  <path fill="var(--ill-far,#29536a)" d="M324 360h8l10 68h-16z"/>
+  <path fill="var(--ill-sea,#103453)" d="M310 372h24l3 18h-30z"/>
+  <path fill="var(--ill-ink,#071628)" d="M325 372h9l3 18h-11zm-11 24h4v8h-4zm-1 33v-10a4 4 0 0 1 8 0v10zm1-55h4v8h-4z"/>
+  <path fill="var(--ill-gold,#ffbd54)" d="M314 375h3v6h-3zm1 22h2v6h-2z"/>
+  <circle cx="322" cy="338" r="65" fill="url(#la-glow)" opacity=".68"/>
+  <path fill="var(--ill-ink,#071628)" d="M307 330q13-7 14-13v-9h2v9q3 7 14 13l-2 2h-26zM308 347h28v3h-28z"/>
+  <path fill="var(--ill-paper,#fff0bf)" d="M311 332h22v15h-22z"/>
+  <g stroke="var(--ill-ink,#071628)" stroke-width="1.6" fill="none"><path d="M311 330v18m22-18v18m-15-17v17m8-17v17m-23 3v-9h38v9m-19-9v8"/></g>
+  <circle cx="322" cy="338" r="17" fill="url(#la-glow)"/>
+  <circle cx="322" cy="310" r="2.3" fill="var(--ill-gold,#ffbd54)"/>
+  <path fill="var(--ill-ink,#071628)" d="m169 461 27-9 10-12 21-4 19-11 42 1 10-5 53 2 14 9 18 2 8 8 18 3 10 11 20 5 22 6H200z"/>
+  <path fill="var(--ill-far,#29536a)" d="m196 452 10-12 21-4 19-11 40 1-25 5-12 11 2-9-28 15-11-2zm68-17 35-14 52 2-23 6-25-3-10 6-4 12-4-10zm83-7 14 8 9 12-18-11zm28 7 8-1 8 8z"/>
+  <path fill="var(--ill-gold,#ffbd54)" opacity=".8" d="m307 421-38 10h14l-26 7h8l-24 8h-6l21-7h-8l25-7h-13l39-11z"/>
+  <path fill="var(--ill-sea,#103453)" d="m153 466 31-4 22 3h51l14 4h-63zm150 5 46-5 75-1 35 2-51 4z"/>
+  <g fill="var(--ill-gold,#ffbd54)">
+    <path d="m280 470 33-1 28 1-17 2h-34zm-10 8 37-3 27 2-20 2zm42 6 45-2-29 4zm-31 6 50-1-21 4zm21 9 48-3-11 4zm-31 8 38-3 10 3-32 2z"/>
+    <path opacity=".64" d="m290 519 51-6-15 6zm34 8 39-2-27 4zm-63 7 43-3-13 4zm30 13 62-5-38 7zm15 17 42-4-17 5zm-49 14 38-4-17 5z"/>
+  </g>
+  <!-- Tidal bands in the foreground -->
+  <path fill="var(--ill-sea,#103453)" d="M0 509q65 2 146 20t121 14Q67 555 0 539zm560 4c-77 0-113 24-202 31 54 5 155-11 202-2z"/>
+  <path fill="var(--ill-swell,#217886)" opacity=".55" d="M0 550c126-4 166 48 343 32-103 18-241-16-343-1zm560 4c-69-1-113 32-184 37 81 0 121-22 184-14zM0 643c122 12 291 15 396-11-87 35-260 44-396 40z"/>
+  <path fill="var(--ill-ink,#071628)" d="m0 538 51 9 29 18 41 4 29 21 29 6 33 11-126 15L0 612zm560 55-64 9-37 16-46 9-41 17-47 15-69 27 122 9 182-37zM0 649c101 4 182 74 357 55-66 31-303 13-357 18zm560 31c-103 33-203 58-328 59 69 14 236-8 328-23zM0 748l94-4 95 18 183-3 188-28v69H0z"/>
+  <path fill="var(--ill-foam,#83d4c9)" opacity=".34" d="m35 540 32-2 38 6zm68 21 97 8-51 1zm312 15 83-17-40 12zm-268 67 105 3-77 4zm119-21 95-8-44 8zm-70 70 57 7-31 1z"/>
+</svg>

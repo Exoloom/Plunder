@@ -1,0 +1,17 @@
+{{define "content"}}{{$d := .D}}
+<header class="page-head"><div><h1 class="row">Presets <span class="count">{{len $d.Rows}}</span></h1></div><div class="actions"><a class="btn primary" href="/admin/presets/new">{{icon "plus"}}Add preset</a></div></header>
+<section class="card">
+{{if $d.Rows}}<table role="table" aria-label="Presets" class="responsive">
+<thead><tr><th scope="col">Preset</th><th scope="col">Limits</th><th scope="col">Users</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+<tbody>{{range $d.Rows}}<tr>
+<td><div class="row wrap-row"><a class="name" href="/admin/presets/{{.P.ID}}">{{.P.Name}}</a>{{if .P.IsDefault}}<span class="badge amber">Default</span>{{end}}</div></td>
+<td data-label="Limits">{{if .Summary}}{{range $i, $s := .Summary}}{{if $i}} · {{end}}{{$s}}{{end}}{{else}}<span class="quiet">Unlimited, all upstreams</span>{{end}}</td>
+<td data-label="Users" class="num">{{.Users}}</td>
+<td class="row-actions"><details class="menu" name="actions"><summary class="btn ghost square compact" aria-label="Actions for {{.P.Name}}">{{icon "more"}}</summary><div class="menu-panel">
+<a href="/admin/presets/{{.P.ID}}">Edit preset</a>
+<form method="post" action="/admin/presets/{{.P.ID}}/default">{{if .P.IsDefault}}<button type="submit" name="default" value="clear">Stop using as default</button>{{else}}<button type="submit" name="default" value="set">Make default</button>{{end}}</form>
+<a class="error" href="/admin/presets/{{.P.ID}}/delete" hx-get="/admin/presets/{{.P.ID}}/delete" hx-target="#dialogs">Delete preset</a>
+</div></details></td></tr>{{end}}</tbody></table>
+{{else}}<div class="empty"><span>No presets yet</span><a class="btn compact primary" href="/admin/presets/new">{{icon "plus" "sm"}}Add preset</a></div>{{end}}
+</section>
+{{end}}

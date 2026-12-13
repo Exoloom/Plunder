@@ -1,0 +1,64 @@
+{{define "head"}}<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="referrer" content="same-origin">
+<meta name="htmx-config" content='{"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0}'>
+<title>{{if .Title}}{{.Title}} · {{end}}Plunder</title>
+<link rel="icon" href="/static/brand/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/brand/icon-192.png">
+<link rel="stylesheet" href="/static/tokens.css">
+<link rel="stylesheet" href="/static/app.css">
+<script>document.documentElement.classList.add('js')</script>
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/app.js" defer></script>{{end}}
+
+{{define "brand"}}{{if .}}<a class="brand" href="{{.}}"><img class="brand-logo" src="/static/brand/logo.svg" alt="Plunder" width="151" height="30"></a>{{else}}<span class="brand"><img class="brand-logo" src="/static/brand/logo.svg" alt="Plunder" width="151" height="30"></span>{{end}}{{end}}
+
+{{define "navlink"}}<a class="nav-link" href="{{.href}}"{{if eq .cur .key}} aria-current="page"{{end}}>{{icon .key}}{{.label}}</a>{{end}}
+
+{{define "nav"}}<nav aria-label="Admin">
+<div class="nav-group"><span class="kicker">Overview</span>{{template "navlink" dict "cur" .Nav "key" "dashboard" "href" "/admin/" "label" "Dashboard"}}{{template "navlink" dict "cur" .Nav "key" "stats" "href" "/admin/stats" "label" "Usage stats"}}</div>
+<div class="nav-group"><span class="kicker">Access</span>{{template "navlink" dict "cur" .Nav "key" "users" "href" "/admin/users" "label" "Users"}}{{template "navlink" dict "cur" .Nav "key" "presets" "href" "/admin/presets" "label" "Presets"}}</div>
+<div class="nav-group"><span class="kicker">System</span>{{template "navlink" dict "cur" .Nav "key" "upstreams" "href" "/admin/upstreams" "label" "Upstreams"}}{{template "navlink" dict "cur" .Nav "key" "logs" "href" "/admin/logs" "label" "Logs"}}{{template "navlink" dict "cur" .Nav "key" "settings" "href" "/admin/settings" "label" "Settings"}}</div>
+</nav>{{end}}
+
+{{define "account"}}<div class="account split"><div class="identity"><span aria-hidden="true" class="avatar amber">{{initial .Admin}}</span><div><strong>{{.Admin}}</strong><small>Administrator</small></div></div><form method="post" action="/logout"><button type="submit" class="square ghost compact" aria-label="Sign out {{.Admin}}" title="Sign out">{{icon "signout"}}</button></form></div>{{end}}
+
+{{define "toasts"}}{{with .Flash}}{{if eq .Kind "ok"}}<div class="toasts"><div class="flash ok" role="status">{{icon "check"}}<div class="grow">{{.Msg}}</div><button type="button" class="ghost compact square toast-close" aria-label="Dismiss message">{{icon "close" "sm"}}</button></div></div>{{end}}{{end}}{{end}}
+
+{{define "inline-flash"}}{{with .Flash}}{{if ne .Kind "ok"}}<div class="flash {{.Kind}} page-flash" {{if eq .Kind "bad"}}role="alert"{{else}}role="status"{{end}}>{{if eq .Kind "info"}}{{icon "info"}}{{else}}{{icon "alert"}}{{end}}<div>{{.Msg}}</div></div>{{end}}{{end}}{{end}}
+
+{{define "admin"}}<!doctype html>
+<html lang="en">
+<head>{{template "head" .}}</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<aside class="rail">{{template "brand" "/admin/"}}
+{{template "nav" .}}
+<div class="rail-map">{{template "railmap"}}</div>
+{{template "account" .}}
+</aside>
+<header class="mobile-bar">{{template "brand" "/admin/"}}<details class="menu"><summary class="btn ghost square" aria-label="Navigation">{{icon "menu"}}</summary><div class="menu-panel">{{template "nav" .}}{{template "account" .}}</div></details></header>
+<div class="workspace"><main class="content" id="content">
+{{if .Restart}}<div class="flash warning page-flash" role="status">{{icon "alert"}}<div class="grow">Restart required.</div><a class="btn compact" href="/admin/restart" hx-get="/admin/restart" hx-target="#dialogs">{{icon "refresh" "sm"}}Restart now</a></div>{{end}}
+{{template "inline-flash" .}}
+{{template "content" .}}
+</main></div>
+{{template "toasts" .}}
+<div id="dialogs"></div>
+</body>
+</html>{{end}}
+
+{{define "public"}}<!doctype html>
+<html lang="en">
+<head>{{template "head" .}}</head>
+<body>
+{{block "main" .}}<main class="public" id="content">{{template "watermark"}}
+<div class="public-inner {{block "inner-class" .}}{{end}}">{{template "brand" ""}}
+{{template "inline-flash" .}}
+{{template "content" .}}
+</div>
+</main>{{end}}
+{{template "toasts" .}}
+</body>
+</html>{{end}}

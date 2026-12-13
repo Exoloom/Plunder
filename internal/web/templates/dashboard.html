@@ -1,0 +1,52 @@
+{{define "content"}}{{$d := .D}}
+<header class="page-head"><h1>Dashboard</h1>
+<div class="actions live-control js-only" data-live-control><span class="status ok" data-live-status>Live</span><small class="quiet num" data-live-time></small><button type="button" class="compact" data-live-retry hidden>{{icon "refresh" "sm"}}Retry</button><button type="button" class="square compact" data-live-toggle aria-pressed="false" aria-label="Pause live updates" title="Pause live updates"><span class="i-pause">{{icon "pause"}}</span><span class="i-resume">{{icon "resume"}}</span></button></div></header>
+<div id="live-poll" hx-get="/admin/live" hx-trigger="every 2s" hx-swap="none" data-live hidden></div>
+<div class="stack">
+{{template "live-stats" $d}}
+<div class="overview">{{template "traffic" $d}}{{template "live-health" $d}}</div>
+{{template "live-streams" $d}}
+{{template "live-torrents" $d}}
+</div>
+{{end}}
+
+{{define "live"}}{{template "live-stats" .}}{{template "live-health" .}}{{template "live-streams" .}}{{template "live-torrents" .}}{{end}}
+
+{{define "live-stats"}}<section id="live-stats" hx-swap-oob="true" class="stats" aria-label="Current activity">
+<article class="card stat"><div class="split">Active streams<span class="tile amber">{{icon "play" "sm"}}</span></div><div class="stat-row"><span class="value">{{len .Streams}}</span>{{if .Streams}}<small>{{plural .Users "user" "users"}}</small>{{end}}</div></article>
+<article class="card stat"><div class="split">Torrents<span class="tile info">{{icon "layers" "sm"}}</span></div>{{if .Running}}<div class="stat-row"><span class="value">{{.Live.Totals.Torrents}}</span><small>{{plural .Live.Totals.Peers "peer" "peers"}}</small></div>{{else}}<div class="stat-row"><span class="value">—</span><small>Engine off</small></div>{{end}}</article>
+<article class="card stat"><div class="split">Serving<span class="tile sea">{{icon "pulse" "sm"}}</span></div>{{$r := split (rate .Live.ServeBps)}}<div class="stat-row"><span class="value">{{index $r 0}} <small>{{index $r 1}}</small></span></div></article>
+<article class="card stat"><div class="split">Cache used<span class="tile amber">{{icon "drive" "sm"}}</span></div>{{$c := split (size .Live.Totals.CacheBytes)}}<div class="stat-row"><span class="value">{{index $c 0}} <small>{{index $c 1}} / {{size .Live.Totals.CacheLimit}}</small></span></div><div class="track {{.CacheTone}}" role="meter" aria-label="Cache used" aria-valuenow="{{.CachePct}}" aria-valuemin="0" aria-valuemax="100" aria-valuetext="{{size .Live.Totals.CacheBytes}} of {{size .Live.Totals.CacheLimit}}"><span style="width:{{.CachePct}}%"></span></div></article>
+</section>{{end}}
+
+{{define "traffic"}}<section id="traffic" class="card" hx-get="/admin/traffic" hx-trigger="every 60s" hx-swap="outerHTML" data-live-region>
+<div class="card-head"><h2>Swarm traffic</h2><span class="help row">{{icon "clock" "sm"}}Last hour{{if not .Traffic.Empty}}, {{.Traffic.Unit}}{{end}}</span></div>
+{{template "legend" .Traffic.Legend}}
+{{template "chart" .Traffic}}
+</section>{{end}}
+
+{{define "live-health"}}<section id="live-health" hx-swap-oob="true" class="card health"><div class="card-head"><h2>System health</h2>{{template "status" .Overall}}</div>
+<div class="divided inset">{{range .Health}}<div class="line split"><div class="identity"><span class="tile">{{icon .Icon}}</span><div class="min-0"><strong>{{.Name}}</strong><small class="wrap">{{.Detail}}</small></div></div><span class="actions num nowrap"><span class="dot tone-{{.Tone}}"></span>{{.State}}</span></div>{{end}}</div>
+{{if ne .Engine.Phase "running"}}<div class="card-foot"><a href="/admin/settings#network">Network settings</a></div>{{end}}
+</section>{{end}}
+
+{{define "live-streams"}}<section id="live-streams" hx-swap-oob="true" class="card"><div class="card-head"><h2 class="row">Active streams <span class="count">{{len .Streams}}</span></h2><a href="/admin/users" class="btn ghost compact">View users {{icon "next" "sm"}}</a></div>
+{{if .Streams}}<table role="table" aria-label="Active streams" class="responsive">
+<thead><tr><th scope="col">File</th><th scope="col">User</th><th scope="col">Peers</th><th scope="col">Served</th><th scope="col">Rate</th><th scope="col">Elapsed</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+<tbody>{{range .Streams}}<tr><td><div class="file"><strong>{{.S.FileName}}</strong><small>{{if .Source}}{{.Source}} · {{end}}first byte {{secs .S.FirstByte}} · {{plural .S.Stalls "stall" "stalls"}} · {{.S.ClientIP}}</small></div></td>
+<td data-label="User"><div class="identity"><span aria-hidden="true" class="avatar {{tint .S.UserID}}">{{initial .S.UserName}}</span><a href="/admin/users/{{.S.UserID}}" class="name">{{.S.UserName}}</a></div></td>
+<td data-label="Peers" class="num">{{.S.Peers}}</td><td data-label="Served" class="num">{{size .S.BytesSent}}</td><td data-label="Rate"><span class="teal nowrap">{{rate .S.RateBps}}</span></td><td data-label="Elapsed" class="num">{{elapsed (since .S.StartedAt)}}</td>
+<td class="row-actions"><details class="menu" name="actions"><summary class="btn ghost square compact" aria-label="Actions for {{.S.UserName}}’s stream">{{icon "more"}}</summary><div class="menu-panel"><a href="/admin/users/{{.S.UserID}}">View {{.S.UserName}}</a><a class="error" href="/admin/streams/{{.S.ID}}/stop" hx-get="/admin/streams/{{.S.ID}}/stop" hx-target="#dialogs">Stop stream</a></div></details></td></tr>{{end}}</tbody>
+</table>{{else}}<p class="empty">No active streams</p>{{end}}
+</section>{{end}}
+
+{{define "live-torrents"}}<section id="live-torrents" hx-swap-oob="true" class="card"><div class="card-head"><h2 class="row">Torrents <span class="count">{{len .Torrents}}</span></h2>{{if .Running}}<a class="btn compact" href="/admin/cache/clear" hx-get="/admin/cache/clear" hx-target="#dialogs">Clear cache</a>{{end}}</div>
+{{if .Torrents}}<table role="table" aria-label="Torrents" class="responsive">
+<thead><tr><th scope="col">Torrent</th><th scope="col">State</th><th scope="col">Peers</th><th scope="col">Cache</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+<tbody>{{range .Torrents}}{{$name := or .Name .InfoHash}}<tr><td><div class="file"><strong>{{$name}}</strong>{{if .Size}}<small>{{size .Size}}{{if .ActiveStreams}} · {{plural .ActiveStreams "stream" "streams"}}{{end}}</small>{{end}}</div></td>
+<td data-label="State">{{if eq .State "streaming"}}<span class="status sea">Streaming</span>{{else if eq .State "seeding"}}<span class="status info">Seeding</span>{{else if eq .State "metadata"}}<span class="status warning">Fetching metadata</span>{{else}}<span class="status">Idle</span>{{end}}</td>
+<td data-label="Peers" class="num">{{.Peers}}</td><td data-label="Cache" class="num">{{size .BytesCompleted}}</td>
+<td class="row-actions"><details class="menu" name="actions"><summary class="btn ghost square compact" aria-label="Actions for {{$name}}">{{icon "more"}}</summary><div class="menu-panel"><a class="error" href="/admin/torrents/{{.InfoHash}}/evict" hx-get="/admin/torrents/{{.InfoHash}}/evict" hx-target="#dialogs">Evict torrent</a></div></details></td></tr>{{end}}</tbody>
+</table>{{else if .Running}}<p class="empty">Cache empty</p>
+{{else}}<div class="empty"><span>{{if eq .Engine.Phase "waiting-for-gluetun"}}Engine waiting for Gluetun port{{else if eq .Engine.Phase "failed"}}Engine failed: {{.Engine.Err}}{{else}}Engine starting{{end}}</span>{{if ne .Engine.Phase "starting"}}<a class="btn compact" href="/admin/settings#network">Network settings</a>{{end}}</div>{{end}}
+</section>{{end}}

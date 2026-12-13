@@ -1,0 +1,15 @@
+{{define "content"}}{{$d := .D}}
+<a class="crumb" href="/admin/users">{{icon "back" "sm"}} Users</a>
+<header class="page-head"><h1>Add user</h1></header>
+<form method="post" action="/admin/users" class="card narrow-card" aria-label="New user" novalidate>
+<div class="pad flow">
+{{if or $d.ProfileErr $d.InviteErr}}<div class="flash bad" role="alert">{{icon "alert"}}<div>Fix the marked fields.</div></div>{{end}}
+<div class="field"><label for="name">Name</label><input id="name" name="name" required maxlength="80" autocomplete="off" value="{{index $d.Profile "name"}}" {{with index $d.ProfileErr "name"}}aria-describedby="name-error" aria-invalid="true"{{end}}>{{template "ferr" dict "id" "name" "msg" (index $d.ProfileErr "name")}}</div>
+<div class="field"><label for="preset">Limit preset</label>{{template "preset-select" dict "id" "preset" "presets" $d.Presets "cur" $d.PresetID}}</div>
+{{template "invite-days" dict "id" "days" "label" "Invite link valid for" "cur" $d.Invite "err" $d.InviteErr "help" "Works once"}}
+<div class="field"><label for="expires">Account expires <span class="quiet">(optional)</span></label><input id="expires" name="expires" type="datetime-local" value="{{index $d.Profile "expires"}}" aria-describedby="expires-help{{with index $d.ProfileErr "expires"}} expires-error{{end}}"{{with index $d.ProfileErr "expires"}} aria-invalid="true"{{end}}><small id="expires-help">{{zone}} time</small>{{template "ferr" dict "id" "expires" "msg" (index $d.ProfileErr "expires")}}</div>
+<div class="field"><label for="notes">Admin notes <span class="quiet">(optional)</span></label><textarea id="notes" name="notes">{{index $d.Profile "notes"}}</textarea></div>
+</div>
+<footer class="card-foot"><span></span><div class="actions"><a class="btn ghost" href="/admin/users">Cancel</a><button type="submit" class="primary">{{icon "plus"}}Add user</button></div></footer>
+</form>
+{{end}}

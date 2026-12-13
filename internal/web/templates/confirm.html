@@ -1,0 +1,13 @@
+{{define "content"}}{{$c := .D}}
+<a class="crumb" href="{{$c.Back}}">{{icon "back" "sm"}} Back</a>
+<section class="card confirm-card" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+<div class="pad flow"><h1 id="confirm-title" class="h2">{{$c.Title}}</h1><p id="confirm-body" class="muted">{{$c.Body}}</p></div>
+<form method="post" action="{{$c.Action}}" class="card-foot">{{range $k, $v := $c.Fields}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
+<a class="btn ghost" href="{{$c.Back}}">Cancel</a>{{if $c.Action}}<button type="submit" class="{{if $c.Plain}}primary{{else}}danger{{end}}">{{$c.Button}}</button>{{end}}</form>
+</section>
+{{end}}
+{{define "dialog"}}<dialog aria-labelledby="dlg-title" aria-describedby="dlg-body">
+<div class="pad flow"><h2 id="dlg-title">{{.Title}}</h2><p id="dlg-body" class="muted">{{.Body}}</p></div>
+<form method="post" action="{{.Action}}" class="card-foot">{{range $k, $v := .Fields}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
+<button type="button" class="ghost" data-close autofocus>Cancel</button>{{if .Action}}<button type="submit" class="{{if .Plain}}primary{{else}}danger{{end}}">{{.Button}}</button>{{end}}</form>
+</dialog>{{end}}
