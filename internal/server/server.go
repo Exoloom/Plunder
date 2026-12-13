@@ -22,6 +22,7 @@ import (
 	"plunder/internal/app"
 	"plunder/internal/engine"
 	"plunder/internal/store"
+	"plunder/internal/web"
 )
 
 const maxTrackersPerRequest = 30
@@ -91,7 +92,7 @@ func (s *Server) manifest(w http.ResponseWriter, r *http.Request, u store.User) 
 		"version":     manifestVersion(s.app.Version),
 		"name":        "Plunder",
 		"description": "Streams torrents from your upstream addons through your own server, as plain HTTP.",
-		"logo":        s.app.BaseURL(r) + "/static/brand/icon-512.png",
+		"logo":        s.app.BaseURL(r) + web.AssetURL("brand/icon-512.png"),
 		"resources":   []string{"stream"},
 		"types":       types,
 		"catalogs":    []any{},
