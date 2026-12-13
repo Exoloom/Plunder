@@ -4,15 +4,15 @@
 <meta name="referrer" content="same-origin">
 <meta name="htmx-config" content='{"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0}'>
 <title>{{if .Title}}{{.Title}} · {{end}}Plunder</title>
-<link rel="icon" href="/static/brand/favicon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/static/brand/icon-192.png">
-<link rel="stylesheet" href="/static/tokens.css">
-<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="{{asset "brand/favicon.svg"}}" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{{asset "brand/icon-192.png"}}">
+<link rel="stylesheet" href="{{asset "tokens.css"}}">
+<link rel="stylesheet" href="{{asset "app.css"}}">
 <script>document.documentElement.classList.add('js')</script>
-<script src="/static/htmx.min.js" defer></script>
-<script src="/static/app.js" defer></script>{{end}}
+<script src="{{asset "htmx.min.js"}}" defer></script>
+<script src="{{asset "app.js"}}" defer></script>{{end}}
 
-{{define "brand"}}{{if .}}<a class="brand" href="{{.}}"><img class="brand-logo" src="/static/brand/logo.svg" alt="Plunder" width="151" height="30"></a>{{else}}<span class="brand"><img class="brand-logo" src="/static/brand/logo.svg" alt="Plunder" width="151" height="30"></span>{{end}}{{end}}
+{{define "brand"}}{{if .}}<a class="brand" href="{{.}}"><img class="brand-logo" src="{{asset "brand/logo.svg"}}" alt="Plunder" width="151" height="30"></a>{{else}}<span class="brand"><img class="brand-logo" src="{{asset "brand/logo.svg"}}" alt="Plunder" width="151" height="30"></span>{{end}}{{end}}
 
 {{define "navlink"}}<a class="nav-link" href="{{.href}}"{{if eq .cur .key}} aria-current="page"{{end}}>{{icon .key}}{{.label}}</a>{{end}}
 

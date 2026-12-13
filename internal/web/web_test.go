@@ -133,6 +133,39 @@ func TestEverythingGoesToSetupFirst(t *testing.T) {
 	}
 }
 
+// Pages link assets by content hash so browsers never refetch them between navigations; any
+// other URL for the same file still revalidates, so a new build is picked up.
+func TestStaticAssetsCacheByContentHash(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	body := h.get("/login").Body.String()
+	i := strings.Index(body, `src="/static/brand/logo.svg?v=`)
+	if i < 0 {
+		t.Fatalf("login page doesn't link a versioned logo: %.400s", body)
+	}
+	logo := body[i+len(`src="`):]
+	logo = logo[:strings.IndexByte(logo, '"')]
+
+	res := h.get(logo)
+	etag := res.Header().Get("ETag")
+	if res.Code != http.StatusOK || res.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" || etag == "" {
+		t.Fatalf("versioned logo: %d cache=%q etag=%q", res.Code, res.Header().Get("Cache-Control"), etag)
+	}
+	for _, p := range []string{"/static/brand/logo.svg", "/static/brand/logo.svg?v=stale"} {
+		if res := h.get(p); res.Code != http.StatusOK || res.Header().Get("Cache-Control") != "no-cache" || res.Header().Get("ETag") != etag {
+			t.Errorf("%s: %d cache=%q etag=%q", p, res.Code, res.Header().Get("Cache-Control"), res.Header().Get("ETag"))
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/static/brand/logo.svg", nil)
+	req.Header.Set("If-None-Match", etag)
+	if res := h.do(req); res.Code != http.StatusNotModified || res.Body.Len() != 0 {
+		t.Errorf("revalidation: %d with %d bytes", res.Code, res.Body.Len())
+	}
+	if res := h.get("/static/nope.css"); res.Code != http.StatusNotFound {
+		t.Errorf("missing asset: %d", res.Code)
+	}
+}
+
 func TestSetupWizardCreatesAdminAndSignsIn(t *testing.T) {
 	h := newHarness(t)
 	h.get("/setup")

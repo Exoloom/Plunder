@@ -94,6 +94,7 @@ var funcs = template.FuncMap{
 	"tint":     tint,
 	"icon":     icon,
 	"art":      art,
+	"asset":    AssetURL,
 	"pct":      pct,
 	"meter":    meterClass,
 	"plural":   plural,

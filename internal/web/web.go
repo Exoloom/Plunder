@@ -7,7 +7,6 @@ import (
 	"embed"
 	"errors"
 	"html/template"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -52,13 +51,7 @@ func New(a *app.App) *Web {
 // Handler serves every UI route; main sends it the paths whose first segment the UI owns.
 func (w *Web) Handler() http.Handler {
 	mux := http.NewServeMux()
-	static, _ := fs.Sub(assets, "static")
-	fileServer := http.StripPrefix("/static/", http.FileServerFS(static))
-	mux.Handle("GET /static/", http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		// Asset names don't change with releases, so let browsers revalidate rather than cache blindly.
-		rw.Header().Set("Cache-Control", "no-cache")
-		fileServer.ServeHTTP(rw, r)
-	}))
+	mux.Handle("GET /static/", staticHandler())
 	mux.HandleFunc("GET /{$}", w.root)
 
 	mux.HandleFunc("GET /setup", w.setupPage)
