@@ -1,8 +1,9 @@
 # gluetun control server auth for docker-compose.gluetun.yml.
-# Plunder may read the forwarded port; every other route still requires authentication.
+# Plunder may read the forwarded port and reconnect the VPN when the provider hasn't forwarded one;
+# every other route still requires authentication.
 # https://github.com/qdm12/gluetun-wiki/blob/main/setup/advanced/control-server.md
 
 [[roles]]
 name = "plunder"
-routes = ["GET /v1/portforward"]
+routes = ["GET /v1/portforward", "PUT /v1/vpn/status"]
 auth = "none"

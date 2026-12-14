@@ -33,8 +33,8 @@
 
 <section class="card" id="network" aria-labelledby="network-title"><div class="card-head"><h2 id="network-title">Network</h2></div>
 <div class="form-grid pad">
-{{template "sfield" dict "d" $d "k" "torrent_port" "label" "Torrent port" "type" "number" "mode" "numeric" "restart" true "help" "0 = random"}}
-{{template "sfield" dict "d" $d "k" "gluetun_url" "label" "Gluetun control URL" "type" "url" "mode" "url" "restart" true "placeholder" "http://gluetun:8000" "help" "Empty = off"}}
+{{template "sfield" dict "d" $d "k" "torrent_port" "label" "Torrent port" "type" "number" "mode" "numeric" "restart" true "help" "With Gluetun, used until it forwards a port · 0 = random"}}
+{{template "sfield" dict "d" $d "k" "gluetun_url" "label" "Gluetun control URL" "type" "url" "mode" "url" "restart" true "placeholder" "http://127.0.0.1:8000" "help" "Empty = off"}}
 <div class="field span"><label for="gluetun_key">Gluetun API key {{template "restart-badge"}}</label><input id="gluetun_key" name="gluetun_key" type="password" autocomplete="off" placeholder="{{if $d.KeySet}}Saved (hidden){{else}}None{{end}}">
 {{if $d.KeySet}}<label class="check"><input type="checkbox" name="gluetun_key_clear" value="1"> Remove saved key</label>{{end}}</div>
 <div class="span flow"><div class="actions"><button type="submit" name="action" value="test-gluetun" class="compact" hx-post="/admin/settings/gluetun" hx-target="#gluetun-result" hx-include="closest form" data-pending="Testing…">Test Gluetun</button>{{template "pending"}}</div><div id="gluetun-result" aria-live="polite">{{template "gluetun" $d.Gluetun}}</div></div>

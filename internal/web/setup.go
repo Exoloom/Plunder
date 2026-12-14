@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -39,6 +38,7 @@ type wizard struct {
 	GluetunURL  string
 	gluetunKey  string
 	TorrentPort int
+	detected    bool // gluetun was looked for
 
 	Upstreams []wizUpstream
 }
@@ -98,7 +98,34 @@ func (w *Web) setupPage(rw http.ResponseWriter, r *http.Request) {
 	if step < 1 || step > z.Reached+1 || step > setupSteps {
 		step = min(z.Reached+1, setupSteps)
 	}
-	w.renderSetup(rw, r, http.StatusOK, z, step, nil, nil, nil, nil)
+	var gv *gluetunView
+	if step == 2 {
+		gv = w.detectGluetun(r.Context(), z)
+	}
+	w.renderSetup(rw, r, http.StatusOK, z, step, nil, nil, nil, gv)
+}
+
+// detectGluetun looks for gluetun's control server the first time the network step opens. When it
+// answers, the step starts with Gluetun chosen, its URL filled in and the test already run, so the
+// usual setup needs nothing typed.
+func (w *Web) detectGluetun(ctx context.Context, z *wizard) *gluetunView {
+	w.wizardMu.Lock()
+	skip := z.detected || z.GluetunURL != ""
+	z.detected = true
+	w.wizardMu.Unlock()
+	if skip {
+		return nil
+	}
+	u := gluetun.Detect(ctx, gluetun.Candidates)
+	if u == "" {
+		return nil
+	}
+	w.wizardMu.Lock()
+	z.Gluetun, z.GluetunURL = true, u
+	w.wizardMu.Unlock()
+	gv := testGluetun(ctx, u, "")
+	gv.Found = true
+	return &gv
 }
 
 func (w *Web) renderSetup(rw http.ResponseWriter, r *http.Request, status int, z *wizard, step int, errs, form map[string]string, pv *probeView, gv *gluetunView) {
@@ -424,8 +451,10 @@ func (w *Web) probeFragment(rw http.ResponseWriter, r *http.Request, page string
 }
 
 type gluetunView struct {
-	Port int
-	Err  string
+	Port  int
+	Err   string
+	Info  string // reachable, but no forwarded port yet
+	Found bool   // the setup wizard found gluetun by itself
 }
 
 func testGluetun(ctx context.Context, rawURL, key string) gluetunView {
@@ -439,17 +468,17 @@ func testGluetun(ctx context.Context, rawURL, key string) gluetunView {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	port, err := gluetun.New(strings.TrimRight(rawURL, "/"), key, slog.New(slog.DiscardHandler)).ForwardedPort(ctx)
+	port, err := gluetun.New(strings.TrimRight(rawURL, "/"), key).ForwardedPort(ctx)
 	if err != nil {
 		// The URL is already on screen; the underlying error says what went wrong.
 		var uerr *url.Error
 		if errors.As(err, &uerr) {
-			err = uerr.Err
+			return gluetunView{Err: "No answer: " + uerr.Err.Error() + "."}
 		}
-		return gluetunView{Err: "No answer: " + err.Error() + "."}
+		return gluetunView{Err: capitalize(err.Error()) + "."}
 	}
 	if port == 0 {
-		return gluetunView{Err: "Connected, but no port is forwarded yet."}
+		return gluetunView{Info: "Connected. Your VPN hasn’t forwarded a port yet: Plunder starts without one and switches over when it arrives."}
 	}
 	return gluetunView{Port: port}
 }

@@ -168,7 +168,16 @@ type EngineState struct {
 	Err         string // why it failed
 	TorrentPort int    // listening port once running
 	Since       time.Time
-	GluetunPort int // forwarded port, once known
+
+	// What gluetun last answered, when it is set up.
+	GluetunPort int       // forwarded port (0: none)
+	GluetunErr  string    // why gluetun couldn't be asked
+	NoPortSince time.Time // since when gluetun has had no forwarded port (zero: it has one)
+}
+
+// Forwarding reports whether the engine listens on gluetun's forwarded port.
+func (s EngineState) Forwarding() bool {
+	return s.Phase == PhaseRunning && s.GluetunPort > 0 && s.GluetunPort == s.TorrentPort
 }
 
 func (a *App) EngineState() EngineState {
@@ -341,24 +350,34 @@ func (a *App) logAdminURL(ctx context.Context) {
 	a.Log.Info("admin UI", "component", "app", "url", base+"/admin")
 }
 
-// runEngine starts the torrent engine, first waiting for gluetun's forwarded port when configured.
-// The engine can't change its listen port at runtime, so a new forwarded port restarts Plunder.
+const (
+	// How long startup waits for gluetun's forwarded port before starting without it. A port that
+	// is ready saves a restart; one that isn't must not hold streaming up.
+	gluetunGrace = 15 * time.Second
+	// How often gluetun is asked for its forwarded port while the engine runs.
+	gluetunPoll = 15 * time.Second
+)
+
+// runEngine starts the torrent engine. With gluetun it listens on the forwarded port when gluetun
+// has one, and otherwise starts on the torrent port setting and switches over once a port arrives.
+// The engine can't change its listen port at runtime, so switching restarts Plunder, which waits
+// until no stream is playing.
 func (a *App) runEngine(ctx context.Context) {
 	s := a.boot
 	log := a.Log.With("component", "engine")
 	port := s.TorrentPort
 	var gt *gluetun.Client
 	if s.GluetunURL != "" {
-		gt = gluetun.New(strings.TrimRight(s.GluetunURL, "/"), s.GluetunAPIKey, a.Log.With("component", "gluetun"))
+		gt = gluetun.New(strings.TrimRight(s.GluetunURL, "/"), s.GluetunAPIKey)
 		a.setState(func(st *EngineState) { st.Phase = PhaseWaitingForGluetun })
-		log.Info("waiting for gluetun forwarded port")
-		p, err := gt.WaitForPort(ctx)
-		if err != nil {
-			return // ctx ended
+		if p := a.awaitGluetunPort(ctx, gt); p > 0 {
+			port = p
+			log.Info("using gluetun forwarded port", "port", p)
+		} else if ctx.Err() != nil {
+			return
+		} else {
+			log.Warn("gluetun has no forwarded port yet; starting without one and switching once it arrives")
 		}
-		port = p
-		a.setState(func(st *EngineState) { st.GluetunPort = p })
-		log.Info("using gluetun forwarded port", "port", p)
 	}
 
 	a.setState(func(st *EngineState) { st.Phase = PhaseStarting })
@@ -383,11 +402,103 @@ func (a *App) runEngine(ctx context.Context) {
 	var wg sync.WaitGroup
 	wg.Go(func() { eng.Run(ctx) })
 	if gt != nil {
-		wg.Go(func() {
-			if err := gt.Watch(ctx, port); errors.Is(err, gluetun.ErrPortChanged) {
-				a.Restart()
-			}
-		})
+		wg.Go(func() { a.watchGluetun(ctx, gt, eng.ListenPort()) })
 	}
 	wg.Wait()
+}
+
+// awaitGluetunPort asks gluetun for its forwarded port until it has one or gluetunGrace passes.
+func (a *App) awaitGluetunPort(ctx context.Context, gt *gluetun.Client) int {
+	ctx, cancel := context.WithTimeout(ctx, gluetunGrace)
+	defer cancel()
+	for {
+		if p := a.checkGluetun(ctx, gt); p > 0 {
+			return p
+		}
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// watchGluetun keeps the gluetun state current and restarts Plunder onto a new forwarded port once
+// no stream is playing, so switching ports never cuts a stream off.
+func (a *App) watchGluetun(ctx context.Context, gt *gluetun.Client, listening int) {
+	log := a.Log.With("component", "gluetun")
+	ticker := time.NewTicker(gluetunPoll)
+	defer ticker.Stop()
+	waiting := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		p := a.checkGluetun(ctx, gt)
+		if p == 0 || p == listening {
+			continue
+		}
+		if n := len(a.LiveStreams()); n > 0 {
+			if !waiting {
+				log.Info("gluetun forwarded a new port; switching once no stream is playing", "port", p, "streams", n)
+				waiting = true
+			}
+			continue
+		}
+		log.Info("switching to gluetun forwarded port; restarting", "old", listening, "new", p)
+		a.Restart()
+		return
+	}
+}
+
+// checkGluetun asks gluetun for its forwarded port, records the answer in the engine state and
+// returns the port (0: none). Failures are logged when they change, not on every attempt.
+func (a *App) checkGluetun(ctx context.Context, gt *gluetun.Client) int {
+	p, err := gt.ForwardedPort(ctx)
+	if ctx.Err() != nil {
+		return 0
+	}
+	msg := ""
+	if err != nil {
+		p, msg = 0, err.Error()
+	}
+	var prev EngineState
+	a.setState(func(st *EngineState) {
+		prev = *st
+		st.GluetunPort, st.GluetunErr = p, msg
+		switch {
+		case p > 0:
+			st.NoPortSince = time.Time{}
+		case st.NoPortSince.IsZero():
+			st.NoPortSince = time.Now()
+		}
+	})
+	log := a.Log.With("component", "gluetun")
+	switch {
+	case msg != "" && msg != prev.GluetunErr:
+		log.Warn("can't ask gluetun for its forwarded port", "err", msg)
+	case p > 0 && p != prev.GluetunPort:
+		log.Info("gluetun forwarded port", "port", p)
+	case p == 0 && msg == "" && (prev.GluetunPort > 0 || prev.GluetunErr != "" || prev.NoPortSince.IsZero()):
+		log.Info("gluetun has no forwarded port yet; your VPN provider hasn't handed one out")
+	}
+	return p
+}
+
+// ReconnectVPN has gluetun drop and re-establish the VPN connection, which makes it ask the VPN
+// provider for a new forwarded port. watchGluetun picks the port up once it arrives.
+func (a *App) ReconnectVPN(ctx context.Context) error {
+	s := a.Settings()
+	if s.GluetunURL == "" {
+		return errors.New("gluetun isn't set up")
+	}
+	a.Log.Info("reconnecting the VPN through gluetun", "component", "gluetun")
+	if err := gluetun.New(strings.TrimRight(s.GluetunURL, "/"), s.GluetunAPIKey).Reconnect(ctx); err != nil {
+		return err
+	}
+	// The wait for a port starts over: the hint to reconnect comes back only if this didn't help.
+	a.setState(func(st *EngineState) { st.GluetunPort, st.GluetunErr, st.NoPortSince = 0, "", time.Now() })
+	return nil
 }

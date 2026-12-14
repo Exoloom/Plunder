@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strconv"
@@ -15,7 +16,15 @@ import (
 type healthRow struct {
 	Icon, Name, Detail string
 	State, Tone        string // Tone: ok | warn | bad | "" (neutral)
+	Action             *rowAction
 }
+
+// rowAction is a button on a health row that opens a confirmation.
+type rowAction struct{ Label, Href string }
+
+// reconnectAfter is how long gluetun goes without a forwarded port before the dashboard offers to
+// reconnect the VPN. Providers usually hand one out within a minute of connecting.
+const reconnectAfter = 3 * time.Minute
 
 type streamRow struct {
 	S      app.LiveStream
@@ -83,7 +92,7 @@ func (w *Web) health(ups []store.Upstream, torrents []engine.TorrentStatus) ([]h
 			eng.Detail += " · reachable"
 		}
 	case app.PhaseWaitingForGluetun:
-		eng.Detail, eng.State, eng.Tone = "Needs Gluetun port", "Waiting", "warn"
+		eng.Detail, eng.State, eng.Tone = "Asking Gluetun for a port", "Starting", "warn"
 		warn++
 	case app.PhaseFailed:
 		eng.Detail, eng.State, eng.Tone = es.Err, "Failed", "bad"
@@ -98,10 +107,23 @@ func (w *Web) health(ups []store.Upstream, torrents []engine.TorrentStatus) ([]h
 	switch {
 	case w.app.Settings().GluetunURL == "":
 		gl.Detail, gl.State = "Not set up", "Off"
-	case es.GluetunPort > 0:
+	case es.GluetunErr != "":
+		gl.Detail, gl.State, gl.Tone = "Can't reach Gluetun: "+es.GluetunErr, "Error", "bad"
+		bad++
+	case es.Forwarding():
 		gl.Detail, gl.State, gl.Tone = "Port "+strconv.Itoa(es.GluetunPort), "Forwarding", "ok"
+	case es.GluetunPort > 0:
+		gl.Detail, gl.State, gl.Tone = "Port "+strconv.Itoa(es.GluetunPort)+" · switches over when nothing is playing", "Switching", "warn"
+		warn++
+	case es.NoPortSince.IsZero():
+		gl.Detail, gl.State, gl.Tone = "Checking", "Waiting", "warn"
+		warn++
 	default:
-		gl.Detail, gl.State, gl.Tone = "No port yet", "Waiting", "warn"
+		gl.Detail, gl.State, gl.Tone = "Your VPN hasn’t forwarded a port yet. Streaming works; peers just can’t connect in.", "No port", "warn"
+		if time.Since(es.NoPortSince) >= reconnectAfter {
+			gl.Detail = "Your VPN hasn’t forwarded a port for " + formatDuration(time.Since(es.NoPortSince).Truncate(time.Minute)) + ". Reconnecting usually gets one."
+			gl.Action = &rowAction{Label: "Reconnect VPN", Href: "/admin/vpn/reconnect"}
+		}
 		warn++
 	}
 	rows = append(rows, gl)
@@ -348,6 +370,27 @@ func (w *Web) restart(rw http.ResponseWriter, r *http.Request) {
 	w.log.Info("restart requested from the admin UI")
 	w.restartSoon()
 	w.renderPublic(rw, r, http.StatusOK, "restarting", "Restarting Plunder", nil)
+}
+
+// reconnectVPN has gluetun reconnect the VPN, so the provider hands out a forwarded port.
+func (w *Web) reconnectVPN(rw http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		w.confirm(rw, r, confirmation{
+			Title:  "Reconnect the VPN?",
+			Body:   "Gluetun drops the VPN for a few seconds and connects again, which asks your VPN provider for a new port. Playing streams pause meanwhile.",
+			Action: r.URL.Path, Button: "Reconnect", Back: "/admin/", Plain: true,
+		})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+	defer cancel()
+	if err := w.app.ReconnectVPN(ctx); err != nil {
+		w.log.Warn("reconnecting the VPN", "err", err)
+		setFlash(rw, "bad", "Couldn’t reconnect the VPN: "+err.Error()+".")
+		redirect(rw, r, "/admin/")
+		return
+	}
+	done(rw, r, "/admin/", "VPN reconnected. Plunder switches to the new port as soon as Gluetun has one.")
 }
 
 // restartSoon gives the browser a moment to load the waiting page's scripts before the server

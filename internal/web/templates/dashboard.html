@@ -26,7 +26,7 @@
 </section>{{end}}
 
 {{define "live-health"}}<section id="live-health" hx-swap-oob="true" class="card health"><div class="card-head"><h2>System health</h2>{{template "status" .Overall}}</div>
-<div class="divided inset">{{range .Health}}<div class="line split"><div class="identity"><span class="tile">{{icon .Icon}}</span><div class="min-0"><strong>{{.Name}}</strong><small class="wrap">{{.Detail}}</small></div></div><span class="actions num nowrap"><span class="dot tone-{{.Tone}}"></span>{{.State}}</span></div>{{end}}</div>
+<div class="divided inset">{{range .Health}}<div class="line split"><div class="identity"><span class="tile">{{icon .Icon}}</span><div class="min-0"><strong>{{.Name}}</strong><small class="wrap">{{.Detail}}</small></div></div><span class="actions num nowrap">{{with .Action}}<a class="btn compact" href="{{.Href}}" hx-get="{{.Href}}" hx-target="#dialogs">{{.Label}}</a>{{end}}<span class="dot tone-{{.Tone}}"></span>{{.State}}</span></div>{{end}}</div>
 {{if ne .Engine.Phase "running"}}<div class="card-foot"><a href="/admin/settings#network">Network settings</a></div>{{end}}
 </section>{{end}}
 
@@ -48,5 +48,5 @@
 <td data-label="Peers" class="num">{{.Peers}}</td><td data-label="Cache" class="num">{{size .BytesCompleted}}</td>
 <td class="row-actions"><details class="menu" name="actions"><summary class="btn ghost square compact" aria-label="Actions for {{$name}}">{{icon "more"}}</summary><div class="menu-panel"><a class="error" href="/admin/torrents/{{.InfoHash}}/evict" hx-get="/admin/torrents/{{.InfoHash}}/evict" hx-target="#dialogs">Evict torrent</a></div></details></td></tr>{{end}}</tbody>
 </table>{{else if .Running}}<p class="empty">Cache empty</p>
-{{else}}<div class="empty"><span>{{if eq .Engine.Phase "waiting-for-gluetun"}}Engine waiting for Gluetun port{{else if eq .Engine.Phase "failed"}}Engine failed: {{.Engine.Err}}{{else}}Engine starting{{end}}</span>{{if ne .Engine.Phase "starting"}}<a class="btn compact" href="/admin/settings#network">Network settings</a>{{end}}</div>{{end}}
+{{else}}<div class="empty"><span>{{if eq .Engine.Phase "waiting-for-gluetun"}}Engine starting, asking Gluetun for a port{{else if eq .Engine.Phase "failed"}}Engine failed: {{.Engine.Err}}{{else}}Engine starting{{end}}</span>{{if ne .Engine.Phase "starting"}}<a class="btn compact" href="/admin/settings#network">Network settings</a>{{end}}</div>{{end}}
 </section>{{end}}

@@ -30,13 +30,13 @@
 <fieldset class="field switchable"><legend>Port forwarding</legend>
 <div class="segment"><label><input class="sr-only" type="radio" name="vpn" value="none"{{if ne ($d.Val "vpn") "gluetun"}} checked{{end}}>No port forwarding</label><label><input class="sr-only reveal-trigger" type="radio" name="vpn" value="gluetun"{{if eq ($d.Val "vpn") "gluetun"}} checked{{end}}>Gluetun</label></div>
 <div class="revealed stack inner-stack">
-<div class="field"><label for="gluetun_url">Gluetun control URL</label><input id="gluetun_url" name="gluetun_url" type="url" inputmode="url" placeholder="http://gluetun:8000" value="{{$d.Val "gluetun_url"}}"{{with $d.Err "gluetun_url"}} aria-invalid="true" aria-describedby="gluetun_url-error"{{end}}>{{template "ferr" dict "id" "gluetun_url" "msg" ($d.Err "gluetun_url")}}</div>
+<div class="field"><label for="gluetun_url">Gluetun control URL</label><input id="gluetun_url" name="gluetun_url" type="url" inputmode="url" placeholder="http://127.0.0.1:8000" value="{{$d.Val "gluetun_url"}}"{{with $d.Err "gluetun_url"}} aria-invalid="true" aria-describedby="gluetun_url-error"{{end}}>{{template "ferr" dict "id" "gluetun_url" "msg" ($d.Err "gluetun_url")}}</div>
 <div class="field"><label for="gluetun_key">Gluetun API key <span class="quiet">(optional)</span></label><input id="gluetun_key" name="gluetun_key" type="password" autocomplete="off" placeholder="{{if $d.W.HasGluetunKey}}Saved (hidden){{else}}None{{end}}"></div>
 <div class="actions"><button type="submit" name="action" value="test" class="compact" hx-post="/setup/gluetun" hx-target="#gluetun-result" hx-include="closest form" data-pending="Testing…">Test</button>{{template "pending"}}</div>
 <div id="gluetun-result" aria-live="polite">{{template "gluetun" $d.Gluetun}}</div>
 </div>
 </fieldset>
-<div class="field"><label for="torrent_port">Torrent port</label><input id="torrent_port" name="torrent_port" type="number" inputmode="numeric" min="0" max="65535" value="{{$d.Val "torrent_port"}}" aria-describedby="port-help{{with $d.Err "torrent_port"}} torrent_port-error{{end}}"{{with $d.Err "torrent_port"}} aria-invalid="true"{{end}}><small id="port-help">Without Gluetun · 0 = random</small>{{template "ferr" dict "id" "torrent_port" "msg" ($d.Err "torrent_port")}}</div>
+<div class="field"><label for="torrent_port">Torrent port</label><input id="torrent_port" name="torrent_port" type="number" inputmode="numeric" min="0" max="65535" value="{{$d.Val "torrent_port"}}" aria-describedby="port-help{{with $d.Err "torrent_port"}} torrent_port-error{{end}}"{{with $d.Err "torrent_port"}} aria-invalid="true"{{end}}><small id="port-help">With Gluetun, used until it forwards a port · 0 = random</small>{{template "ferr" dict "id" "torrent_port" "msg" ($d.Err "torrent_port")}}</div>
 <div class="split"><button type="submit" class="ghost" name="action" value="back">{{icon "back"}} Back</button><button type="submit" class="primary" name="action" value="continue">Continue {{icon "next"}}</button></div>
 </form>
 

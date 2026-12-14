@@ -9,7 +9,7 @@
 <div>{{if eq .Streams 0}}No streams for the test title.{{else}}{{.P2P}} of {{plural .Streams "stream" "streams"}} usable · {{secs .Latency}}{{end}}</div>
 </div></div>{{end}}{{end}}{{end}}
 
-{{define "gluetun"}}{{with .}}{{if .Err}}<div class="flash bad" role="alert">{{icon "alert"}}<div>{{.Err}}</div></div>{{else}}<div class="flash ok" role="status">{{icon "check"}}<div>Forwarding port <strong class="num">{{.Port}}</strong></div></div>{{end}}{{end}}{{end}}
+{{define "gluetun"}}{{with .}}{{if .Err}}<div class="flash bad" role="alert">{{icon "alert"}}<div>{{if .Found}}Found Gluetun. {{end}}{{.Err}}</div></div>{{else if .Info}}<div class="flash info" role="status">{{icon "info"}}<div>{{if .Found}}Found Gluetun. {{end}}{{.Info}}</div></div>{{else}}<div class="flash ok" role="status">{{icon "check"}}<div>{{if .Found}}Found Gluetun, forwarding{{else}}Forwarding{{end}} port <strong class="num">{{.Port}}</strong></div></div>{{end}}{{end}}{{end}}
 
 {{define "status"}}<span class="status {{.Class}}">{{.Label}}</span>{{end}}
 

@@ -76,10 +76,14 @@ publish that port instead.
 <summary><b>Port forwarding</b> (faster starts, more peers)</summary>
 
 With `VPN_PORT_FORWARDING=on` in gluetun, Plunder can listen for peers on the forwarded port. Give an API key access
-to `GET /v1/portforward` in gluetun's
-[control server auth](https://github.com/qdm12/gluetun-wiki/blob/main/setup/advanced/control-server.md), then enter
-`http://127.0.0.1:8000` and the key under **Settings → Seeding & network** (or in the setup wizard). Plunder restarts
-itself to pick up the port, and again whenever gluetun's forwarded port changes.
+to `GET /v1/portforward` and `PUT /v1/vpn/status` in gluetun's
+[control server auth](https://github.com/qdm12/gluetun-wiki/blob/main/setup/advanced/control-server.md), like
+[`gluetun-auth.toml`](examples/gluetun-auth.toml). The setup wizard finds gluetun by itself; enter the key there or
+under **Settings → Seeding & network**.
+
+Plunder never waits for the port: it streams right away and switches to the forwarded port once gluetun has one, as
+soon as nothing is playing. If your VPN provider doesn't hand out a port within a few minutes, the dashboard offers
+**Reconnect VPN**, which has gluetun connect again and ask for a new one.
 
 Skip this if another torrent client in the same gluetun already uses the forwarded port.
 
@@ -91,8 +95,8 @@ Skip this if another torrent client in the same gluetun already uses the forward
 [`examples/docker-compose.gluetun.yml`](examples/docker-compose.gluetun.yml) runs both, set up for ProtonVPN over
 WireGuard with port forwarding. Put [`gluetun.env.example`](examples/gluetun.env.example) next to it as `gluetun.env`
 with your WireGuard key, keep [`gluetun-auth.toml`](examples/gluetun-auth.toml) beside it, and run
-`docker compose -f docker-compose.gluetun.yml up -d`. In the setup wizard, choose gluetun with control URL
-`http://127.0.0.1:8000` and no API key. For other providers, change gluetun's settings following the
+`docker compose -f docker-compose.gluetun.yml up -d`. The setup wizard finds gluetun by itself; no API key is
+needed. For other providers, change gluetun's settings following the
 [gluetun wiki](https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers).
 
 For ProtonVPN, get the key from account.protonvpn.com → Downloads → WireGuard configuration, with **NAT-PMP (Port
