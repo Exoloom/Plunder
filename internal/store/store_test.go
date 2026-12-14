@@ -604,7 +604,8 @@ func TestPlaybacksAndBreakdowns(t *testing.T) {
 
 func TestMetricsBucketing(t *testing.T) {
 	s := open(t)
-	since := time.UnixMilli(time.Now().Add(-time.Hour).UnixMilli())
+	// On the hour, so the hourly check after pruning never sees the samples split across two hours.
+	since := time.UnixMilli(time.Now().Add(-2 * time.Hour).Truncate(time.Hour).UnixMilli())
 	sample := func(minute int, down int64, streams, stalls int, firstByte time.Duration) {
 		t.Helper()
 		m := MetricSample{At: since.Add(time.Duration(minute) * time.Minute), DownBytes: down, UpBytes: down / 2, ServedBytes: down,
