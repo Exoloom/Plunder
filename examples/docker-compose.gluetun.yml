@@ -18,7 +18,7 @@ services:
     # editing that file. See https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers
     env_file: gluetun.env
     volumes:
-      # Lets Plunder read the forwarded port and reconnect the VPN without an API key. The
+      # Lets Plunder read the forwarded port (GET /v1/portforward) without an API key. The
       # control server isn't published, so only containers in this network can reach it.
       - ./gluetun-auth.toml:/gluetun/auth/config.toml:ro
     ports:

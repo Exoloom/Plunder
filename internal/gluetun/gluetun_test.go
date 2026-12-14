@@ -6,16 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 )
 
-// fakeGluetun is a control server holding a forwarded port and the VPN status changes it received.
+// fakeGluetun is a control server holding a forwarded port.
 type fakeGluetun struct {
-	mu      sync.Mutex
-	port    int
-	key     string // required X-API-Key, if any
-	changes []string
+	port int
+	key  string // required X-API-Key, if any
 }
 
 func (f *fakeGluetun) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -23,22 +20,11 @@ func (f *fakeGluetun) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	switch r.Method + " " + r.URL.Path {
-	case "GET /v1/portforward":
-		json.NewEncoder(w).Encode(map[string]any{"port": f.port, "ports": []int{f.port}})
-	case "PUT /v1/vpn/status":
-		var body struct{ Status string }
-		json.NewDecoder(r.Body).Decode(&body)
-		f.changes = append(f.changes, body.Status)
-		if body.Status == "running" {
-			f.port = 51820
-		}
-		json.NewEncoder(w).Encode(map[string]string{"outcome": body.Status})
-	default:
+	if r.Method+" "+r.URL.Path != "GET /v1/portforward" {
 		http.NotFound(w, r)
+		return
 	}
+	json.NewEncoder(w).Encode(map[string]any{"port": f.port, "ports": []int{f.port}})
 }
 
 func TestForwardedPort(t *testing.T) {
@@ -51,28 +37,6 @@ func TestForwardedPort(t *testing.T) {
 	}
 	_, err := New(srv.URL, "wrong").ForwardedPort(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "GET /v1/portforward") {
-		t.Fatalf("a refused key should name the route to allow, got %v", err)
-	}
-}
-
-func TestReconnectStopsThenStarts(t *testing.T) {
-	f := &fakeGluetun{key: "k"}
-	srv := httptest.NewServer(f)
-	defer srv.Close()
-
-	c := New(srv.URL, "k")
-	if err := c.Reconnect(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Join(f.changes, ","); got != "stopped,running" {
-		t.Fatalf("status changes %q, want stopped,running", got)
-	}
-	if p, _ := c.ForwardedPort(context.Background()); p != 51820 {
-		t.Fatalf("port after reconnect %d, want 51820", p)
-	}
-
-	err := New(srv.URL, "").Reconnect(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "PUT /v1/vpn/status") {
 		t.Fatalf("a refused key should name the route to allow, got %v", err)
 	}
 }

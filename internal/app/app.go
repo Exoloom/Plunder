@@ -486,19 +486,3 @@ func (a *App) checkGluetun(ctx context.Context, gt *gluetun.Client) int {
 	}
 	return p
 }
-
-// ReconnectVPN has gluetun drop and re-establish the VPN connection, which makes it ask the VPN
-// provider for a new forwarded port. watchGluetun picks the port up once it arrives.
-func (a *App) ReconnectVPN(ctx context.Context) error {
-	s := a.Settings()
-	if s.GluetunURL == "" {
-		return errors.New("gluetun isn't set up")
-	}
-	a.Log.Info("reconnecting the VPN through gluetun", "component", "gluetun")
-	if err := gluetun.New(strings.TrimRight(s.GluetunURL, "/"), s.GluetunAPIKey).Reconnect(ctx); err != nil {
-		return err
-	}
-	// The wait for a port starts over: the hint to reconnect comes back only if this didn't help.
-	a.setState(func(st *EngineState) { st.GluetunPort, st.GluetunErr, st.NoPortSince = 0, "", time.Now() })
-	return nil
-}

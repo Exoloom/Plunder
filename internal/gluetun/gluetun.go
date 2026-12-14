@@ -1,10 +1,8 @@
-// Package gluetun talks to gluetun's HTTP control server: it reads the VPN's forwarded port, so the
-// torrent client can accept incoming peer connections, and can reconnect the VPN when the provider
-// hasn't handed out a port.
+// Package gluetun reads the VPN's forwarded port from gluetun's HTTP control server, so the torrent
+// client can accept incoming peer connections.
 package gluetun
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,10 +15,7 @@ import (
 // gluetun's network (network_mode: service:gluetun), else the container name.
 var Candidates = []string{"http://127.0.0.1:8000", "http://gluetun:8000"}
 
-const (
-	readTimeout   = 5 * time.Second
-	switchTimeout = 30 * time.Second
-)
+const readTimeout = 5 * time.Second
 
 type Client struct {
 	baseURL string
@@ -40,7 +35,7 @@ func (c *Client) ForwardedPort(ctx context.Context) (int, error) {
 		Port  int   `json:"port"`
 		Ports []int `json:"ports"`
 	}
-	if err := c.do(ctx, http.MethodGet, "/v1/portforward", nil, &body); err != nil {
+	if err := c.get(ctx, "/v1/portforward", &body); err != nil {
 		return 0, err
 	}
 	if len(body.Ports) > 0 && body.Ports[0] != 0 {
@@ -49,31 +44,10 @@ func (c *Client) ForwardedPort(ctx context.Context) (int, error) {
 	return body.Port, nil
 }
 
-// Reconnect stops and starts gluetun's VPN connection. Gluetun then connects afresh and asks the
-// VPN provider for a new forwarded port, which is what fixes a port that never arrives.
-func (c *Client) Reconnect(ctx context.Context) error {
-	for _, status := range []string{"stopped", "running"} {
-		if err := c.setVPNStatus(ctx, status); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (c *Client) setVPNStatus(ctx context.Context, status string) error {
-	ctx, cancel := context.WithTimeout(ctx, switchTimeout)
-	defer cancel()
-	body, _ := json.Marshal(map[string]string{"status": status})
-	return c.do(ctx, http.MethodPut, "/v1/vpn/status", body, nil)
-}
-
-func (c *Client) do(ctx context.Context, method, path string, body []byte, out any) error {
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(body))
+func (c *Client) get(ctx context.Context, path string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
 		return err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
 	}
 	if c.apiKey != "" {
 		req.Header.Set("X-API-Key", c.apiKey)
@@ -86,12 +60,9 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return fmt.Errorf("gluetun refused %s %s (HTTP %d): give Plunder's API key access to it in gluetun's control server auth config", method, path, resp.StatusCode)
+		return fmt.Errorf("gluetun refused the API key (HTTP %d): give it access to GET %s in gluetun's control server auth config", resp.StatusCode, path)
 	default:
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	if out == nil {
-		return nil
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }

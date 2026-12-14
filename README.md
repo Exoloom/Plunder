@@ -76,14 +76,15 @@ publish that port instead.
 <summary><b>Port forwarding</b> (faster starts, more peers)</summary>
 
 With `VPN_PORT_FORWARDING=on` in gluetun, Plunder can listen for peers on the forwarded port. Give an API key access
-to `GET /v1/portforward` and `PUT /v1/vpn/status` in gluetun's
+to `GET /v1/portforward` in gluetun's
 [control server auth](https://github.com/qdm12/gluetun-wiki/blob/main/setup/advanced/control-server.md), like
 [`gluetun-auth.toml`](examples/gluetun-auth.toml). The setup wizard finds gluetun by itself; enter the key there or
 under **Settings → Seeding & network**.
 
 Plunder never waits for the port: it streams right away and switches to the forwarded port once gluetun has one, as
-soon as nothing is playing. If your VPN provider doesn't hand out a port within a few minutes, the dashboard offers
-**Reconnect VPN**, which has gluetun connect again and ask for a new one.
+soon as nothing is playing. If your VPN provider doesn't hand out a port within a few minutes, the dashboard says so:
+restarting gluetun usually gets one (`docker restart gluetun plunder`; Plunder shares gluetun's network, so it
+restarts too).
 
 Skip this if another torrent client in the same gluetun already uses the forwarded port.
 

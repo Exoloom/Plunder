@@ -79,8 +79,6 @@ func (w *Web) Handler() http.Handler {
 	admin.HandleFunc("POST /admin/cache/clear", w.clearCache)
 	admin.HandleFunc("GET /admin/restart", w.restart)
 	admin.HandleFunc("POST /admin/restart", w.restart)
-	admin.HandleFunc("GET /admin/vpn/reconnect", w.reconnectVPN)
-	admin.HandleFunc("POST /admin/vpn/reconnect", w.reconnectVPN)
 
 	admin.HandleFunc("GET /admin/users", w.users)
 	admin.HandleFunc("GET /admin/users/new", w.newUser)

@@ -26,7 +26,7 @@
 </section>{{end}}
 
 {{define "live-health"}}<section id="live-health" hx-swap-oob="true" class="card health"><div class="card-head"><h2>System health</h2>{{template "status" .Overall}}</div>
-<div class="divided inset">{{range .Health}}<div class="line split"><div class="identity"><span class="tile">{{icon .Icon}}</span><div class="min-0"><strong>{{.Name}}</strong><small class="wrap">{{.Detail}}</small></div></div><span class="actions num nowrap">{{with .Action}}<a class="btn compact" href="{{.Href}}" hx-get="{{.Href}}" hx-target="#dialogs">{{.Label}}</a>{{end}}<span class="dot tone-{{.Tone}}"></span>{{.State}}</span></div>{{end}}</div>
+<div class="divided inset">{{range .Health}}<div class="line split"><div class="identity"><span class="tile">{{icon .Icon}}</span><div class="min-0"><strong>{{.Name}}</strong><small class="wrap">{{.Detail}}{{with .Hint}} <span class="mono">{{.}}</span>{{end}}</small></div></div><span class="actions num nowrap"><span class="dot tone-{{.Tone}}"></span>{{.State}}</span></div>{{end}}</div>
 {{if ne .Engine.Phase "running"}}<div class="card-foot"><a href="/admin/settings#network">Network settings</a></div>{{end}}
 </section>{{end}}
 
