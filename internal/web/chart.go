@@ -123,6 +123,10 @@ func buildChart(c chartSpec) chartView {
 			w := float64(c.Step) / float64(span) * chartW * 0.7
 			for _, p := range s.Pts {
 				h := p.V / top * chartH
+				if p.V > 0 {
+					// A small value still shows that something happened in the bucket.
+					h = max(h, 2)
+				}
 				v.Bars = append(v.Bars, chartRect{Class: s.Class, X: f1(x(p.T) - w/2), Y: f1(chartH - h), W: f1(max(w, 0.5)), H: f1(h)})
 			}
 			continue

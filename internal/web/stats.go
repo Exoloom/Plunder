@@ -188,7 +188,8 @@ func statsCharts(from, to time.Time, step time.Duration, ms []store.MetricSample
 		buildChart(chartSpec{ID: "concurrency", Title: "Peak streams and torrents", Unit: "count", From: from, To: to, Step: step, Format: count,
 			Series: []series{{Name: "Streams", Class: "teal", Kind: area, Pts: streams}, {Name: "Torrents", Class: "gold", Kind: line, Pts: torrents}}}),
 		buildChart(chartSpec{ID: "ttfb", Title: "Time to first byte, s", Unit: "s", From: from, To: to, Step: step, Format: two,
-			Series: []series{{Name: "First byte", Class: "teal", Kind: line, Pts: ttfb}}}),
+			// Bars: only buckets where a playback started have a value, and a line between them invents a trend.
+			Series: []series{{Name: "First byte", Class: "teal", Kind: bars, Pts: ttfb}}}),
 		buildChart(chartSpec{ID: "stalls", Title: "Stalls " + every, Unit: "stalls", From: from, To: to, Step: step, Format: count,
 			Series: []series{{Name: "Stalls", Class: "gold", Kind: bars, Pts: stalls}}}),
 		buildChart(chartSpec{ID: "cache", Title: "Cache used, " + cUnit, Unit: cUnit, From: from, To: to, Step: step, Format: two,
