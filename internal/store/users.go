@@ -11,11 +11,11 @@ import (
 // Preset is a named set of limits users can be assigned. At most one preset is the default, which the
 // admin UI preselects for new users.
 type Preset struct {
-	ID        int64
-	Name      string
-	Limits    Limits
-	IsDefault bool
-	CreatedAt time.Time
+	ID        int64     `json:"id"`
+	Name      string    `json:"name"`
+	Limits    Limits    `json:"limits"`
+	IsDefault bool      `json:"isDefault,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 const presetCols = "id, name, limits, is_default, created_at"
@@ -33,7 +33,11 @@ func scanPreset(r interface{ Scan(...any) error }) (Preset, error) {
 
 // ListPresets returns every preset by name.
 func (s *Store) ListPresets(ctx context.Context) ([]Preset, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+presetCols+" FROM presets ORDER BY name COLLATE NOCASE, id")
+	return listPresets(ctx, s.db)
+}
+
+func listPresets(ctx context.Context, q querier) ([]Preset, error) {
+	rows, err := q.QueryContext(ctx, "SELECT "+presetCols+" FROM presets ORDER BY name COLLATE NOCASE, id")
 	return collect(rows, err, func(r *sql.Rows) (Preset, error) { return scanPreset(r) })
 }
 
@@ -107,21 +111,21 @@ func (s *Store) SetDefaultPreset(ctx context.Context, id int64) error {
 }
 
 type User struct {
-	ID        int64
-	Name      string
-	Token     string // 32 lowercase hex chars; the secret in the user's addon URLs
-	Disabled  bool
-	ExpiresAt *time.Time
-	Notes     string
-	PresetID  *int64
-	Limits    Limits // per-user overrides over the preset's
+	ID        int64      `json:"id"`
+	Name      string     `json:"name"`
+	Token     string     `json:"token"` // 32 lowercase hex chars; the secret in the user's addon URLs
+	Disabled  bool       `json:"disabled,omitempty"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	Notes     string     `json:"notes,omitempty"`
+	PresetID  *int64     `json:"presetId,omitempty"`
+	Limits    Limits     `json:"limits"` // per-user overrides over the preset's
 	// InviteCode is the secret in the user's invite link: 22 URL-safe random chars while the link is
 	// open, "" once accepted.
-	InviteCode      string
-	InviteExpiresAt *time.Time // nil = the open invite link doesn't expire
-	JoinedAt        *time.Time // first acceptance of an invite; nil = not joined yet
-	CreatedAt       time.Time
-	LastSeen        *time.Time
+	InviteCode      string     `json:"inviteCode,omitempty"`
+	InviteExpiresAt *time.Time `json:"inviteExpiresAt,omitempty"` // nil = the open invite link doesn't expire
+	JoinedAt        *time.Time `json:"joinedAt,omitempty"`        // first acceptance of an invite; nil = not joined yet
+	CreatedAt       time.Time  `json:"createdAt"`
+	LastSeen        *time.Time `json:"-"` // history, like usage: not in a backup
 }
 
 // Joined reports whether the user has accepted an invite.
@@ -154,7 +158,11 @@ func scanUser(r interface{ Scan(...any) error }) (User, error) {
 
 // ListUsers returns every user by name.
 func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+userCols+" FROM users ORDER BY name COLLATE NOCASE, id")
+	return listUsers(ctx, s.db)
+}
+
+func listUsers(ctx context.Context, q querier) ([]User, error) {
+	rows, err := q.QueryContext(ctx, "SELECT "+userCols+" FROM users ORDER BY name COLLATE NOCASE, id")
 	return collect(rows, err, func(r *sql.Rows) (User, error) { return scanUser(r) })
 }
 

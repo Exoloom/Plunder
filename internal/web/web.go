@@ -123,6 +123,9 @@ func (w *Web) Handler() http.Handler {
 	admin.HandleFunc("POST /admin/settings/password", w.changePassword)
 	admin.HandleFunc("POST /admin/sessions/{id}/revoke", w.revokeSession)
 	admin.HandleFunc("POST /admin/sessions/others", w.revokeOtherSessions)
+	admin.HandleFunc("GET /admin/backup", w.downloadBackup)
+	admin.HandleFunc("POST /admin/backup", w.uploadBackup)
+	admin.HandleFunc("POST /admin/backup/restore", w.restoreBackup)
 
 	admin.HandleFunc("GET /admin/stats", w.stats)
 	admin.HandleFunc("GET /admin/logs", w.logs)

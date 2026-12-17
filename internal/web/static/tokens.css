@@ -231,6 +231,9 @@ select option { color: var(--ink); background-color: var(--surface); }
 .toolbar .search input[type=search] { min-height: 28px; padding-block: 3px; border-color: transparent; border-radius: var(--round); background: var(--raised); font-size: var(--sm); }
 .toolbar .search input[type=search]:focus-visible { border-color: var(--control); }
 textarea { min-height: 90px; resize: vertical; }
+input[type=file] { padding: 5px; }
+input[type=file]::file-selector-button { margin-right: var(--s3); padding: 3px 10px; border: 0; border-radius: calc(var(--r) - 3px); background: var(--raised); color: var(--ink); font: inherit; font-size: var(--sm); font-weight: var(--medium); cursor: pointer; }
+input[type=file]::file-selector-button:hover { background: var(--hover); }
 input::placeholder, textarea::placeholder { color: var(--quiet); opacity: 1; }
 :is(input, select, textarea)[aria-invalid=true] { border-color: var(--error); }
 .field-error { color: var(--error); font-size: var(--sm); }

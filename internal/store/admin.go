@@ -13,9 +13,13 @@ import (
 // Settings returns the saved settings; keys the saved blob lacks (or the whole blob, before the first
 // save) take their default value.
 func (s *Store) Settings(ctx context.Context) (settings.Settings, error) {
+	return loadSettings(ctx, s.db)
+}
+
+func loadSettings(ctx context.Context, q querier) (settings.Settings, error) {
 	st := settings.Defaults()
 	var data []byte
-	err := s.db.QueryRowContext(ctx, "SELECT data FROM settings WHERE id = 1").Scan(&data)
+	err := q.QueryRowContext(ctx, "SELECT data FROM settings WHERE id = 1").Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return st, nil
 	}
@@ -28,6 +32,10 @@ func (s *Store) Settings(ctx context.Context) (settings.Settings, error) {
 
 // SaveSettings validates st and stores it.
 func (s *Store) SaveSettings(ctx context.Context, st settings.Settings) error {
+	return saveSettings(ctx, s.db, st)
+}
+
+func saveSettings(ctx context.Context, q querier, st settings.Settings) error {
 	if err := st.Validate(); err != nil {
 		return err
 	}
@@ -35,7 +43,7 @@ func (s *Store) SaveSettings(ctx context.Context, st settings.Settings) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx,
+	_, err = q.ExecContext(ctx,
 		"INSERT INTO settings (id, data) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET data = excluded.data", data)
 	return err
 }

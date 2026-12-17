@@ -8,12 +8,12 @@ import (
 
 // Upstream is a Stremio addon whose torrent streams Plunder wraps.
 type Upstream struct {
-	ID        int64
-	URL       string
-	Label     string
-	Enabled   bool
-	Position  int
-	CreatedAt time.Time
+	ID        int64     `json:"id"`
+	URL       string    `json:"url"`
+	Label     string    `json:"label,omitempty"`
+	Enabled   bool      `json:"enabled"`
+	Position  int       `json:"position"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 const upstreamCols = "id, url, label, enabled, position, created_at"
@@ -28,7 +28,11 @@ func scanUpstream(r interface{ Scan(...any) error }) (Upstream, error) {
 
 // ListUpstreams returns every upstream in display order.
 func (s *Store) ListUpstreams(ctx context.Context) ([]Upstream, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+upstreamCols+" FROM upstreams ORDER BY position, id")
+	return listUpstreams(ctx, s.db)
+}
+
+func listUpstreams(ctx context.Context, q querier) ([]Upstream, error) {
+	rows, err := q.QueryContext(ctx, "SELECT "+upstreamCols+" FROM upstreams ORDER BY position, id")
 	return collect(rows, err, func(r *sql.Rows) (Upstream, error) { return scanUpstream(r) })
 }
 

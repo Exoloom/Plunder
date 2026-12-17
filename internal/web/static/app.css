@@ -126,7 +126,7 @@ fieldset.field > legend { margin-bottom: 6px; }
 .save-bar { position: sticky; bottom: var(--s3); z-index: 3; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--s4); padding: var(--s4) var(--pad); box-shadow: var(--shadow-float); }
 
 .error-link { color: inherit; text-decoration: underline; }
-.security-grid { gap: var(--s5); }
+.settings-grid { gap: var(--s5); }
 .session-list { list-style: none; padding: 0; margin: 0; }
 .session-list .line { padding-block: var(--s3); align-items: flex-start; }
 .session-list strong { font-size: var(--sm); font-weight: var(--medium); display: block; }

@@ -118,12 +118,7 @@ func (a *App) UpdateSettings(ctx context.Context, s settings.Settings) (restartR
 		return false, err
 	}
 	old := a.Settings()
-	a.settings.Store(&s)
-
-	a.level.Set(logLevel(s.LogLevel))
-	if eng := a.engine.Load(); eng != nil {
-		eng.SetPolicy(policy(s))
-	}
+	a.applySettings(s)
 	if s.UpstreamTimeout != old.UpstreamTimeout {
 		if err := a.ReloadUpstreams(ctx); err != nil {
 			return false, err
@@ -131,6 +126,45 @@ func (a *App) UpdateSettings(ctx context.Context, s settings.Settings) (restartR
 	}
 	a.Log.Info("settings updated", "component", "app")
 	return settings.RestartRequired(a.boot, s), nil
+}
+
+// applySettings makes saved settings the current ones, as far as they apply without a restart.
+// The caller holds settingsMu.
+func (a *App) applySettings(s settings.Settings) {
+	a.settings.Store(&s)
+	a.level.Set(logLevel(s.LogLevel))
+	if eng := a.engine.Load(); eng != nil {
+		eng.SetPolicy(policy(s))
+	}
+}
+
+// Restore replaces the settings, presets, users and upstreams with a backup's (see store.Restore)
+// and applies them as the admin pages would: settings as UpdateSettings does, upstreams reloaded,
+// and streams stopped for users the backup removes, disables or gives another token. It reports
+// whether a restart is now required.
+func (a *App) Restore(ctx context.Context, b store.Backup) (restartRequired bool, err error) {
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
+	before, err := a.Store.ListUsers(ctx)
+	if err != nil {
+		return false, err
+	}
+	if err := a.Store.Restore(ctx, b); err != nil {
+		return false, err
+	}
+	a.applySettings(b.Settings)
+	after := make(map[int64]store.User, len(b.Users))
+	for _, u := range b.Users {
+		after[u.ID] = u
+	}
+	for _, u := range before {
+		if kept, ok := after[u.ID]; !ok || kept.Disabled || kept.Token != u.Token {
+			a.KillUserStreams(u.ID)
+		}
+	}
+	a.Log.Info("backup restored", "component", "app",
+		"users", len(b.Users), "presets", len(b.Presets), "upstreams", len(b.Upstreams))
+	return settings.RestartRequired(a.boot, b.Settings), a.ReloadUpstreams(ctx)
 }
 
 // RestartPending reports whether a setting that needs a restart changed since start.

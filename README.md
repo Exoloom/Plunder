@@ -138,13 +138,17 @@ HTTPS reverse proxy or Tailscale and set the public URL in **Settings** to that 
 | Users | Add people and send them a single-use invite link; install links, expiry, disable, and per-user limits: concurrent streams and torrents, bandwidth, data quota per day/week/month, allowed upstreams |
 | Presets | Named limit templates; users inherit their preset and can override any limit |
 | Upstreams | Add, test, reorder and disable upstream addons; request counts, failures and latency |
-| Settings | Public URL, cache size, readahead, timeouts, seeding (ratio 1.5 / 24 h by default), torrent port, gluetun, history retention, admin password and sessions |
+| Settings | Public URL, cache size, readahead, timeouts, seeding (ratio 1.5 / 24 h by default), torrent port, gluetun, history retention, admin password and sessions, backup and restore |
 | Stats | Served and uploaded data, concurrent streams, start times and stalls over 24 h / 7 d / 30 d, by user, upstream and title |
 | Logs | Recent log lines, filtered by level and component |
 
 Plunder keeps torrent data within the cache size. The cache is kept when Plunder restarts or is updated; it is only
 cleared if Plunder was killed or crashed, because the data can't be trusted then. Settings marked *restart* (upload,
 torrent port, gluetun) apply after **Restart now**.
+
+**Settings → Backup** downloads the settings, users, presets and upstreams as one file, and restores such a file on
+this server or, once it is set up, on a new one; everyone's install link stays the same. The file holds those links and
+the gluetun key, so keep it private. The admin login, history and cache are not in it.
 
 Forgot the admin password? `docker exec -it plunder /plunder set-password`.
 

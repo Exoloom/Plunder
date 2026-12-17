@@ -318,6 +318,51 @@ func TestUpdateSettingsAppliesLive(t *testing.T) {
 	}
 }
 
+func TestRestoreAppliesLive(t *testing.T) {
+	a := newTestApp(t)
+	ctx := context.Background()
+	kept := newUser(t, a, store.User{Name: "kept"})
+	changed := newUser(t, a, store.User{Name: "changed"})
+	b, err := a.Store.Backup(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Settings.LogLevel = "debug"
+	b.Upstreams = []store.Upstream{{ID: 7, URL: "https://up.example/manifest.json", Enabled: true, CreatedAt: time.Now()}}
+
+	// Since the backup, one user got a new token and another was added.
+	if _, err := a.Store.RegenerateToken(ctx, changed.ID); err != nil {
+		t.Fatal(err)
+	}
+	added := newUser(t, a, store.User{Name: "added"})
+	streams := map[string]*Stream{}
+	for i, u := range []store.User{kept, changed, added} {
+		streams[u.Name] = start(t, a, playReq(u, hashA, i))
+		defer streams[u.Name].Close()
+	}
+
+	restart, err := a.Restore(ctx, b)
+	if err != nil || restart {
+		t.Fatalf("Restore = %v, %v; want no restart", restart, err)
+	}
+	for name, st := range streams {
+		if stopped := st.Context().Err() != nil; stopped != (name != "kept") {
+			t.Errorf("stream of the %s user: stopped = %v", name, stopped)
+		}
+	}
+	if a.level.Level() != slog.LevelDebug || a.Settings().LogLevel != "debug" {
+		t.Errorf("settings not applied: level %v", a.level.Level())
+	}
+	if ups := a.Upstreams().Status(); len(ups) != 1 || ups[0].ID != 7 {
+		t.Errorf("upstreams after restoring = %+v", ups)
+	}
+
+	b.Settings.TorrentPort++
+	if restart, err := a.Restore(ctx, b); err != nil || !restart || !a.RestartPending() {
+		t.Errorf("restoring another torrent port: restart %v, pending %v, err %v", restart, a.RestartPending(), err)
+	}
+}
+
 func TestBaseURL(t *testing.T) {
 	a := newTestApp(t)
 	r := httptest.NewRequest("GET", "/x", nil)

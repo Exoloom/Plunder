@@ -29,7 +29,7 @@ func navOf(path string) string {
 	switch seg {
 	case "users", "presets", "upstreams", "settings", "stats", "logs":
 		return seg
-	case "sessions":
+	case "sessions", "backup":
 		return "settings"
 	}
 	return "dashboard"
