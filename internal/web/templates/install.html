@@ -8,7 +8,7 @@
 <a class="btn primary wide" href="{{$d.StremioURL}}">{{icon "play"}} Install in Stremio</a>
 {{end}}
 <div class="flow">
-<p class="help">Tortuga: Addons → Add addon → paste this link.</p>
+<p class="help">Using Tortuga? Open Settings → Addons → Install addon and paste this link.</p>
 {{template "copy" dict "id" "manifest" "label" "Your addon link" "value" $d.ManifestURL "button" "Copy link"}}
 {{if $d.QR}}<figure class="qr">{{$d.QR}}<figcaption class="help">Scan on another device</figcaption></figure>{{end}}
 </div>
