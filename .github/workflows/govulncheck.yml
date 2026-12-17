@@ -21,4 +21,6 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          # Its cache would share the test job's key and, finishing first, take its place.
+          cache: false
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

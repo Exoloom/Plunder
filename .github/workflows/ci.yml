@@ -11,7 +11,9 @@ permissions:
   packages: write
 
 jobs:
+  # Not for a version tag: it marks a commit already tested on main, so its image starts right away.
   test:
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -24,7 +26,7 @@ jobs:
 
   image:
     needs: test
-    if: github.event_name == 'push'
+    if: ${{ !cancelled() && github.event_name == 'push' && contains(fromJSON('["success", "skipped"]'), needs.test.result) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -35,7 +37,8 @@ jobs:
           go-version-file: go.mod
           cache: false
       # Its own cache: the test job's holds -race builds for amd64 only.
-      - uses: actions/cache@v6
+      - id: cache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/go-build
@@ -59,6 +62,14 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o dist/$arch/plunder .
             mkdir -p dist/$arch/data
           done
+      # Saved from main only: a tag's cache is never read again, and it would push main's out of the size limit.
+      - if: github.ref_type == 'branch' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       # No QEMU: the image only copies the binaries in, it runs nothing.
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -78,7 +89,8 @@ jobs:
   # A version tag gets a GitHub release once its image is out, listing the commits since the previous tag.
   release:
     needs: image
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Spelled out: with the test job skipped, the default condition would skip this job too.
+    if: ${{ !cancelled() && needs.image.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
