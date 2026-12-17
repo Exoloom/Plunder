@@ -362,7 +362,7 @@ func (w *Web) restart(rw http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		w.confirm(rw, r, confirmation{
 			Title:  "Restart Plunder?",
-			Body:   "All streams stop and the cache is cleared.",
+			Body:   "All streams stop. The cache is kept.",
 			Action: r.URL.Path, Button: "Restart now", Back: "/admin/settings",
 		})
 		return

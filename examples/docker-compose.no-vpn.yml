@@ -18,6 +18,8 @@ services:
       - "42069:42069/udp"
     volumes:
       - plunder-data:/data
+    # Time to save the cache before Docker kills Plunder; a kill clears the cache.
+    stop_grace_period: 30s
     restart: unless-stopped
 
 volumes:

@@ -37,6 +37,8 @@ services:
     # command: ["--listen", ":8090"]
     volumes:
       - plunder-data:/data
+    # Time to save the cache before Docker kills Plunder; a kill clears the cache.
+    stop_grace_period: 30s
     # Plunder restarts itself when the forwarded port changes; this covers crashes and reboots.
     restart: unless-stopped
 

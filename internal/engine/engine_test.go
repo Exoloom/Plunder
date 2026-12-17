@@ -220,26 +220,27 @@ func (cs *countingStorage) OpenTorrent(ctx context.Context, info *metainfo.Info,
 	return cs.ClientImplCloser.OpenTorrent(ctx, info, ih)
 }
 
-func newOfflineEngine(t *testing.T) (*Engine, *countingStorage) {
-	t.Helper()
-	dir := t.TempDir()
-	base := storage.NewFileOpts(storage.NewFileClientOpts{
-		ClientBaseDir: dir,
-		TorrentDirMaker: func(base string, _ *metainfo.Info, ih metainfo.Hash) string {
-			return filepath.Join(base, ih.HexString())
-		},
-		PieceCompletion: storage.NewMapPieceCompletion(),
-	})
-	st := &countingStorage{ClientImplCloser: base, dir: dir}
-	cfg := torrent.NewDefaultClientConfig()
-	cfg.DataDir = dir
-	cfg.DefaultStorage = st
+// offline keeps a torrent client off the network.
+func offline(cfg *torrent.ClientConfig) {
 	cfg.NoDHT = true
 	cfg.DisableTrackers = true
 	cfg.DisableTCP = true
 	cfg.DisableUTP = true
+}
+
+func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+func newOfflineEngine(t *testing.T) (*Engine, *countingStorage) {
+	t.Helper()
+	dir := t.TempDir()
+	base, completion := newStorage(dir, discardLogger())
+	st := &countingStorage{ClientImplCloser: base, dir: dir}
+	cfg := torrent.NewDefaultClientConfig()
+	cfg.DataDir = dir
+	cfg.DefaultStorage = st
 	cfg.NoDefaultPortForwarding = true
-	cfg.Slogger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg.Slogger = discardLogger()
+	offline(cfg)
 
 	cl, err := torrent.NewClient(cfg)
 	if err != nil {
@@ -249,16 +250,17 @@ func newOfflineEngine(t *testing.T) (*Engine, *countingStorage) {
 	e := &Engine{
 		opts: Options{
 			DataDir: dir,
-			Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Logger:  discardLogger(),
 		},
-		policy:  Policy{CacheSize: 100 * gb, IdleTimeout: time.Minute},
-		dir:     dir,
-		log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
-		cl:      cl,
-		storage: st,
-		entries: map[*torrent.Torrent]*entry{},
-		byHash:  map[metainfo.Hash]*entry{},
-		byCanon: map[metainfo.Hash]*entry{},
+		policy:     Policy{CacheSize: 100 * gb, IdleTimeout: time.Minute},
+		dir:        dir,
+		log:        discardLogger(),
+		cl:         cl,
+		storage:    st,
+		completion: completion,
+		entries:    map[*torrent.Torrent]*entry{},
+		byHash:     map[metainfo.Hash]*entry{},
+		byCanon:    map[metainfo.Hash]*entry{},
 	}
 	t.Cleanup(e.Close)
 	return e, st

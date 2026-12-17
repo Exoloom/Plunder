@@ -1,6 +1,6 @@
 // Package engine wraps an anacrolix/torrent client: it adds torrents on demand, tracks which ones
 // are being streamed, seeds them for a while after playback, and evicts them to keep disk usage
-// under the cache limit.
+// under the cache limit. The cache is kept across a clean restart.
 package engine
 
 import (
@@ -82,6 +82,9 @@ type Options struct {
 	Upload     bool
 	Policy     Policy
 	Logger     *slog.Logger
+
+	// Adjusts the torrent client's configuration, for tests that must stay off the network.
+	configure func(*torrent.ClientConfig)
 }
 
 // Policy is the part of the configuration that can change while the engine runs.
@@ -101,6 +104,8 @@ type Engine struct {
 	log     *slog.Logger
 	cl      *torrent.Client
 	storage storage.ClientImplCloser
+	// Which pieces the storage holds complete.
+	completion *completion
 
 	mu     sync.Mutex
 	policy Policy
@@ -121,6 +126,9 @@ type entry struct {
 	readers     int
 	lastUsed    time.Time
 	prefetch    prefetchTracker
+	// Bytes uploaded and downloaded in earlier runs, for a torrent restored from the saved cache.
+	// The library's counters start at zero again, and the seed ratio is over the torrent's life.
+	upBase, downBase int64
 
 	// When concurrent cold acquisitions of a hybrid torrent (v1 + truncated v2) collide, all
 	// colliding cold entries are replaced by one fresh canonical entry before storage opens;
@@ -181,24 +189,16 @@ func (en *entry) canonicalHash() (metainfo.Hash, bool) {
 }
 
 func New(opts Options) (*Engine, error) {
-	// Plunder owns this subdirectory and wipes it at startup: piece completion is kept in memory,
-	// so data left over from a previous run couldn't be trusted without rehashing anyway.
+	// Plunder owns this subdirectory: one directory of data per torrent and, between runs, the
+	// state file that says what a clean shutdown left in them (see state.go).
 	dir := filepath.Join(opts.DataDir, "torrents")
-	if err := os.RemoveAll(dir); err != nil {
-		return nil, fmt.Errorf("clearing %s: %w", dir, err)
-	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("creating %s: %w", dir, err)
 	}
 
-	st := plainReadStorage{storage.NewFileOpts(storage.NewFileClientOpts{
-		ClientBaseDir: dir,
-		// One directory per infohash, so eviction can delete exactly one torrent's data.
-		TorrentDirMaker: func(base string, _ *metainfo.Info, ih metainfo.Hash) string {
-			return filepath.Join(base, ih.HexString())
-		},
-		PieceCompletion: storage.NewMapPieceCompletion(),
-	})}
+	// The library is chatty below warn level; only let that through when debugging.
+	lib := slog.New(&quietHandler{opts.Logger.Handler()}).With("lib", "anacrolix")
+	st, completion := newStorage(dir, lib)
 
 	cfg := torrent.NewDefaultClientConfig()
 	cfg.DataDir = dir
@@ -215,25 +215,31 @@ func New(opts Options) (*Engine, error) {
 	cfg.NominalDialTimeout = nominalDialTimeout
 	cfg.MinDialTimeout = minDialTimeout
 	cfg.HandshakesTimeout = handshakesTimeout
-	// The library is chatty below warn level; only let that through when debugging.
-	cfg.Slogger = slog.New(&quietHandler{opts.Logger.Handler()}).With("lib", "anacrolix")
+	cfg.Slogger = lib
+	if opts.configure != nil {
+		opts.configure(cfg)
+	}
 
 	cl, err := torrent.NewClient(cfg)
 	if err != nil {
+		// The saved cache state is untouched, so the next attempt can still restore it.
 		st.Close()
 		return nil, fmt.Errorf("starting torrent client: %w", err)
 	}
-	return &Engine{
-		opts:    opts,
-		policy:  opts.Policy,
-		dir:     dir,
-		log:     opts.Logger,
-		cl:      cl,
-		storage: st,
-		entries: map[*torrent.Torrent]*entry{},
-		byHash:  map[metainfo.Hash]*entry{},
-		byCanon: map[metainfo.Hash]*entry{},
-	}, nil
+	e := &Engine{
+		opts:       opts,
+		policy:     opts.Policy,
+		dir:        dir,
+		log:        opts.Logger,
+		cl:         cl,
+		storage:    st,
+		completion: completion,
+		entries:    map[*torrent.Torrent]*entry{},
+		byHash:     map[metainfo.Hash]*entry{},
+		byCanon:    map[metainfo.Hash]*entry{},
+	}
+	e.restore(time.Now())
+	return e, nil
 }
 
 // Acquire returns the torrent for ih once its metadata is available, adding it if needed. The
@@ -709,7 +715,7 @@ func (e *Engine) sweep(now time.Time) {
 		}
 		st := en.t.Stats()
 		reason := e.policy.evictReason(e.opts.Upload, now.Sub(en.lastUsed), en.t.Info() != nil,
-			st.BytesWrittenData.Int64(), st.BytesReadUsefulData.Int64())
+			en.upBase+st.BytesWrittenData.Int64(), en.downBase+st.BytesReadUsefulData.Int64())
 		if reason != "" {
 			e.evictLocked(en, reason)
 			total -= size
@@ -775,6 +781,10 @@ func (e *Engine) evictLocked(en *entry, reason string) {
 		if err := os.RemoveAll(filepath.Join(e.dir, en.canon.HexString())); err != nil {
 			e.log.Warn("removing torrent data", "infohash", en.canon.HexString(), "err", err)
 		}
+	}
+	if en.hasCanon {
+		// The pieces are gone with the data: adding the torrent again must start from nothing.
+		e.completion.forget(en.canon)
 	}
 	e.log.Info("torrent evicted", "infohash", logHash.HexString(), "reason", reason)
 }
@@ -896,8 +906,8 @@ func (e *Engine) Status() []TorrentStatus {
 		st := en.t.Stats()
 		s.Peers = st.ActivePeers
 		s.Seeders = st.ConnectedSeeders
-		s.BytesRead = st.BytesReadUsefulData.Int64()
-		s.BytesWritten = st.BytesWrittenData.Int64()
+		s.BytesRead = en.downBase + st.BytesReadUsefulData.Int64()
+		s.BytesWritten = en.upBase + st.BytesWrittenData.Int64()
 		for _, pc := range en.t.PeerConns() {
 			if pc.Discovery == torrent.PeerSourceIncoming {
 				s.IncomingPeers++
@@ -909,13 +919,19 @@ func (e *Engine) Status() []TorrentStatus {
 	return out
 }
 
-// Close shuts the client down and deletes all cached data.
+// Close shuts the client down. The cache stays on disk, with a record of what it holds so that the
+// next New can serve it again (see state.go).
 func (e *Engine) Close() {
+	// Taken while the torrents are still open. A piece that completes after this is downloaded
+	// again next time, which costs a little and can't go wrong.
+	saved := e.snapshot(time.Now())
 	e.cl.Close()
 	e.storage.Close()
-	if err := os.RemoveAll(e.dir); err != nil {
-		e.log.Warn("removing cache directory", "err", err)
+	if err := writeState(e.dir, saved); err != nil {
+		e.log.Warn("saving the cache state; the cache will be cleared at the next start", "err", err)
+		return
 	}
+	e.log.Info("cache saved", "torrents", len(saved))
 }
 
 // quietHandler passes the torrent library's records below warn level only while the underlying

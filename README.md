@@ -32,7 +32,8 @@ flowchart LR
 - **Behind your VPN**: joins your existing [gluetun](https://github.com/qdm12/gluetun) container and uses its
   forwarded port
 - **A good peer**: uploads while you watch and keeps seeding afterwards, until ratio 1.5 or 24 hours
-- **A cache, not a library**: torrent data stays within the cache size you set and is cleared on restart
+- **A cache, not a library**: torrent data stays within the cache size you set, and is kept across restarts and
+  updates, so a replay or a second viewer starts right away
 - **Works with your addons**: Torrentio, MediaFusion, Comet, Knightcrawler or any addon returning torrents; debrid
   and other HTTP streams pass through unchanged
 
@@ -141,8 +142,9 @@ HTTPS reverse proxy or Tailscale and set the public URL in **Settings** to that 
 | Stats | Served and uploaded data, concurrent streams, start times and stalls over 24 h / 7 d / 30 d, by user, upstream and title |
 | Logs | Recent log lines, filtered by level and component |
 
-Plunder keeps torrent data within the cache size and clears it on restart. Settings marked *restart* (upload, torrent
-port, gluetun) apply after **Restart now**.
+Plunder keeps torrent data within the cache size. The cache is kept when Plunder restarts or is updated; it is only
+cleared if Plunder was killed or crashed, because the data can't be trusted then. Settings marked *restart* (upload,
+torrent port, gluetun) apply after **Restart now**.
 
 Forgot the admin password? `docker exec -it plunder /plunder set-password`.
 
