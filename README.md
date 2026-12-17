@@ -115,7 +115,8 @@ router for faster starts.
 
 </details>
 
-To update: `docker compose pull plunder && docker compose up -d plunder`.
+To update: `docker compose pull plunder && docker compose up -d plunder`. What changed in each version is on the
+[releases page](https://github.com/Exoloom/Plunder/releases).
 
 ### Install the addon
 
