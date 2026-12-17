@@ -181,3 +181,11 @@ Built on [anacrolix/torrent](https://github.com/anacrolix/torrent) and the
 ## Legal
 
 Plunder hosts and indexes no content and ships no sources. Only stream content you have the right to access.
+
+## License
+
+Plunder is free software under the [GNU General Public License, version 3](LICENSE). You can use, change and share it.
+Anything you share that is built on it must come under the same license, with its source code. It comes with no
+warranty.
+
+Copyright © 2026 Exoloom and Plunder contributors.
