@@ -330,7 +330,8 @@ summary::-webkit-details-marker { display: none; }
 .series { fill: none; stroke: currentColor; stroke-width: 2.25; stroke-linecap: round; stroke-linejoin: round; }
 .series.secondary { stroke-dasharray: 6 4; }
 .y-axis, .x-axis { display: flex; justify-content: space-between; }
-.y-axis { flex-direction: column; text-align: right; margin-block: -9px; }
+/* A shared minimum width keeps plots lined up across charts whose labels differ in length. */
+.y-axis { flex-direction: column; text-align: right; margin-block: -9px; min-width: 5ch; }
 .x-axis { grid-column: 2; }
 .bar { fill: var(--teal); }
 
