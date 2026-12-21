@@ -271,6 +271,83 @@ func TestLoginThrottle(t *testing.T) {
 	}
 }
 
+// loginVia signs in through a reverse proxy that reports the given X-Forwarded-For header.
+func (h *harness) loginVia(forwardedFor, password string) int {
+	form := url.Values{"username": {adminUser}, "password": {password}}
+	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "http://example.com")
+	req.Header.Set("X-Forwarded-For", forwardedFor)
+	return h.do(req).Code
+}
+
+func TestLoginThrottleBehindProxy(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	// The client changes the part it controls with every guess; the proxy appends the real address.
+	for i := range maxFailures {
+		if code := h.loginVia("10.9.9."+strconv.Itoa(i)+", 203.0.113.5", "wrong"); code != http.StatusUnauthorized {
+			t.Fatalf("failure %d: %d", i+1, code)
+		}
+	}
+	if code := h.loginVia("203.0.113.5", adminPass); code != http.StatusTooManyRequests {
+		t.Fatalf("guessing client: %d, want it locked out", code)
+	}
+	if code := h.loginVia("198.51.100.7", adminPass); code != http.StatusSeeOther {
+		t.Fatalf("another client behind the same proxy: %d, want it signed in", code)
+	}
+}
+
+func TestLoginThrottleLimitsForgedAddresses(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	for i := range maxProxyFailures {
+		if code := h.loginVia("203.0.113."+strconv.Itoa(i), "wrong"); code != http.StatusUnauthorized {
+			t.Fatalf("failure %d: %d", i+1, code)
+		}
+	}
+	if code := h.loginVia("198.51.100.7", "wrong"); code != http.StatusTooManyRequests {
+		t.Fatalf("a new address with every guess: %d, want a lockout", code)
+	}
+}
+
+func TestThrottleWindow(t *testing.T) {
+	th := newThrottle(2, time.Minute)
+	n := time.Now()
+	th.fail("a", n)
+	th.fail("a", n.Add(2*time.Minute))
+	if th.blocked("a", n.Add(2*time.Minute)) > 0 {
+		t.Fatal("failures from different windows added up")
+	}
+	th.fail("a", n.Add(2*time.Minute+time.Second))
+	if th.blocked("a", n.Add(2*time.Minute+time.Second)) == 0 {
+		t.Fatal("not locked out after two failures in one window")
+	}
+}
+
+func TestForwardedIP(t *testing.T) {
+	for _, tc := range []struct{ forwardedFor, realIP, want string }{
+		{"", "", ""},
+		{"203.0.113.5", "", "203.0.113.5"},
+		{"10.0.0.1, 203.0.113.5", "10.0.0.2", "203.0.113.5"},
+		{"", "203.0.113.5", "203.0.113.5"},
+		{"::ffff:203.0.113.5", "", "203.0.113.5"},
+		{"2001:db8:1:2:3:4:5:6", "", "2001:db8:1:2::/64"},
+		{"203.0.113.5, unknown", "", ""},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/login", nil)
+		if tc.forwardedFor != "" {
+			r.Header.Set("X-Forwarded-For", tc.forwardedFor)
+		}
+		if tc.realIP != "" {
+			r.Header.Set("X-Real-Ip", tc.realIP)
+		}
+		if got := forwardedIP(r); got != tc.want {
+			t.Errorf("forwardedIP(%q, %q) = %q, want %q", tc.forwardedFor, tc.realIP, got, tc.want)
+		}
+	}
+}
+
 func TestAddUserAndAcceptInvite(t *testing.T) {
 	h := newHarness(t)
 	h.setUp()

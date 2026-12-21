@@ -30,7 +30,8 @@ type Web struct {
 	// Set once an admin exists; the admin can't be removed, so it never goes back.
 	setUp atomic.Bool
 
-	throttle throttle
+	throttle      *throttle // failed sign-ins per client
+	proxyThrottle *throttle // and per connecting address, when that reports other clients
 
 	finishMu sync.Mutex
 	wizardMu sync.Mutex
@@ -42,8 +43,10 @@ func New(a *app.App) *Web {
 		app:     a,
 		log:     a.Log.With("component", "web"),
 		wizards: map[string]*wizard{},
+
+		throttle:      newThrottle(maxFailures, 0),
+		proxyThrottle: newThrottle(maxProxyFailures, time.Minute),
 	}
-	w.throttle.init()
 	w.pages = loadTemplates()
 	return w
 }

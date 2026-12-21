@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -30,6 +31,9 @@ const (
 
 	maxFailures = 5
 	lockout     = 60 * time.Second
+	// Failures a minute from one connecting address that names its clients in forwarded headers. It
+	// is well above what one client gets, so locking out everyone behind a proxy takes several.
+	maxProxyFailures = 20
 )
 
 type ctxKey int
@@ -148,8 +152,18 @@ func (w *Web) loginPage(rw http.ResponseWriter, r *http.Request) {
 
 func (w *Web) loginPost(rw http.ResponseWriter, r *http.Request) {
 	d := loginData{Username: strings.TrimSpace(r.PostFormValue("username")), Next: r.PostFormValue("next")}
-	ip := remoteIP(r)
-	if wait := w.throttle.blocked(ip, time.Now()); wait > 0 {
+	peer := remoteIP(r)
+	client := forwardedIP(r)
+	proxied := client != ""
+	if !proxied {
+		client = peer
+	}
+	n := time.Now()
+	wait := w.throttle.blocked(client, n)
+	if proxied {
+		wait = max(wait, w.proxyThrottle.blocked(peer, n))
+	}
+	if wait > 0 {
 		d.Error = "Too many attempts. Try again in " + plural(int(wait.Seconds()+0.99), "second", "seconds") + "."
 		w.renderPublic(rw, r, http.StatusTooManyRequests, "login", "Sign in", d)
 		return
@@ -163,13 +177,16 @@ func (w *Web) loginPost(rw http.ResponseWriter, r *http.Request) {
 	// Always run bcrypt, so a wrong username takes as long as a wrong password.
 	pwOK := bcrypt.CompareHashAndPassword(adm.PasswordHash, []byte(r.PostFormValue("password"))) == nil
 	if !userOK || !pwOK {
-		w.throttle.fail(ip, time.Now())
+		w.throttle.fail(client, time.Now())
+		if proxied {
+			w.proxyThrottle.fail(peer, time.Now())
+		}
 		w.log.Warn("failed admin sign-in", "ip", app.ClientIP(r))
 		d.Error = "Wrong username or password."
 		w.renderPublic(rw, r, http.StatusUnauthorized, "login", "Sign in", d)
 		return
 	}
-	w.throttle.reset(ip)
+	w.throttle.reset(client)
 	if err := w.startSession(r.Context(), rw, r); err != nil {
 		w.serverError(rw, r, err)
 		return
@@ -196,8 +213,7 @@ func safeNext(next string) string {
 	return "/admin/"
 }
 
-// remoteIP is the connecting address. Forwarded headers are not trusted here: anyone could send a
-// new one with every guess.
+// remoteIP is the connecting address: the client, or the reverse proxy in front of Plunder.
 func remoteIP(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
@@ -205,8 +221,31 @@ func remoteIP(r *http.Request) string {
 	return r.RemoteAddr
 }
 
-// throttle locks an address out of signing in for a while after repeated failures.
+// forwardedIP is the client address a reverse proxy reports, or "" without a usable one. Proxies
+// append the address they saw, so only the last one counts: the client can send the others itself.
+// Someone connecting directly can still forge it, which is why proxyThrottle exists.
+func forwardedIP(r *http.Request) string {
+	v := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
+	if v == "" {
+		v = r.Header.Get("X-Real-Ip")
+	}
+	ip, err := netip.ParseAddr(strings.TrimSpace(v[strings.LastIndexByte(v, ',')+1:]))
+	if err != nil {
+		return ""
+	}
+	ip = ip.Unmap().WithZone("")
+	if ip.Is6() {
+		// One IPv6 client usually has a whole /64 to pick addresses from.
+		return netip.PrefixFrom(ip, 64).Masked().String()
+	}
+	return ip.String()
+}
+
+// throttle locks an address out of signing in for a while after max failures.
 type throttle struct {
+	max    int
+	window time.Duration // failures only add up within this long; 0 means they always do
+
 	mu      sync.Mutex
 	entries map[string]*attempts
 }
@@ -214,10 +253,12 @@ type throttle struct {
 type attempts struct {
 	fails       int
 	lockedUntil time.Time
-	last        time.Time
+	first, last time.Time
 }
 
-func (t *throttle) init() { t.entries = map[string]*attempts{} }
+func newThrottle(max int, window time.Duration) *throttle {
+	return &throttle{max: max, window: window, entries: map[string]*attempts{}}
+}
 
 func (t *throttle) blocked(ip string, n time.Time) time.Duration {
 	t.mu.Lock()
@@ -243,9 +284,15 @@ func (t *throttle) fail(ip string, n time.Time) {
 		e = &attempts{}
 		t.entries[ip] = e
 	}
+	if t.window > 0 && n.Sub(e.first) > t.window {
+		e.fails = 0
+	}
+	if e.fails == 0 {
+		e.first = n
+	}
 	e.last = n
 	e.fails++
-	if e.fails >= maxFailures {
+	if e.fails >= t.max {
 		e.fails = 0
 		e.lockedUntil = n.Add(lockout)
 	}
