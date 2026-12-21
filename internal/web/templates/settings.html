@@ -27,6 +27,7 @@
 {{template "sfield" dict "d" $d "k" "upstream_timeout" "label" "Upstream timeout" "placeholder" "10s"}}
 <div class="field"><span class="label">HTTP streams</span><label class="check"><input type="checkbox" class="switch" role="switch" name="passthrough_http"{{if $d.Val "passthrough_http"}} checked{{end}}> Pass through direct links</label></div>
 <div class="field"><span class="label">Upload to peers {{template "restart-badge"}}</span><label class="check"><input type="checkbox" class="switch" role="switch" name="upload"{{if $d.Val "upload"}} checked{{end}}> Share pieces with peers</label><small>Off often slows downloads</small></div>
+{{template "sfield" dict "d" $d "k" "upload_limit" "label" "Upload limit" "type" "number" "mode" "decimal" "unit" "Mbps" "placeholder" "Unlimited" "help" "To peers only, not to viewers"}}
 {{template "sfield" dict "d" $d "k" "seed_ratio" "label" "Seed ratio" "type" "number" "mode" "decimal" "help" "0 = stop after playback"}}
 {{template "sfield" dict "d" $d "k" "seed_time" "label" "Seed time" "placeholder" "24h"}}
 </div></section>

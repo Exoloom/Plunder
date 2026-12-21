@@ -70,6 +70,7 @@ func TestValidateRejectsBadValues(t *testing.T) {
 		{"Readahead", func(s *Settings) { s.Readahead = 1 << 10 }},
 		{"Metadata timeout", func(s *Settings) { s.MetadataTimeout = -time.Second }},
 		{"Upstream timeout", func(s *Settings) { s.UpstreamTimeout = 0 }},
+		{"Upload limit", func(s *Settings) { s.UploadLimitMbps = -1 }},
 		{"Seed ratio", func(s *Settings) { s.SeedRatio = math.NaN() }},
 		{"Seed time", func(s *Settings) { s.SeedTime = -time.Hour }},
 		{"Torrent port", func(s *Settings) { s.TorrentPort = 70000 }},
@@ -108,6 +109,7 @@ func TestRestartRequired(t *testing.T) {
 	live := old
 	live.CacheSize *= 2
 	live.LogLevel = "debug"
+	live.UploadLimitMbps = 10
 	live.BaseURL = "http://x.example"
 	if RestartRequired(old, live) {
 		t.Error("live settings should not need a restart")

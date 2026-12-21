@@ -386,9 +386,18 @@ func TestSettingsValidationSavesNothing(t *testing.T) {
 
 	form.Set("cache_size", "30 GB")
 	form.Set("idle_timeout", "45m")
+	form.Set("upload_limit", "12.5")
 	expectRedirect(t, h.post("/admin/settings", form), "/admin/settings")
-	if s := h.app.Settings(); s.CacheSize != 30<<30 || s.IdleTimeout != 45*time.Minute || s.LogLevel != "debug" {
+	if s := h.app.Settings(); s.CacheSize != 30<<30 || s.IdleTimeout != 45*time.Minute || s.LogLevel != "debug" || s.UploadLimitMbps != 12.5 {
 		t.Fatalf("saved settings: %+v", s)
+	}
+	if body := h.get("/admin/settings").Body.String(); !strings.Contains(body, `value="12.5"`) {
+		t.Error("the saved upload limit isn't shown")
+	}
+	form.Set("upload_limit", "")
+	expectRedirect(t, h.post("/admin/settings", form), "/admin/settings")
+	if s := h.app.Settings(); s.UploadLimitMbps != 0 {
+		t.Errorf("an empty upload limit saved as %v, want unlimited", s.UploadLimitMbps)
 	}
 }
 

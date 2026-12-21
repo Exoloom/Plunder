@@ -24,6 +24,7 @@ var settingsFields = []struct{ prefix, field string }{
 	{"Readahead", "readahead"},
 	{"Metadata timeout", "metadata_timeout"},
 	{"Upstream timeout", "upstream_timeout"},
+	{"Upload limit", "upload_limit"},
 	{"Seed ratio", "seed_ratio"},
 	{"Seed time", "seed_time"},
 	{"Torrent port", "torrent_port"},
@@ -118,6 +119,9 @@ func settingsForm(s settings.Settings) map[string]string {
 		"torrent_port":      strconv.Itoa(s.TorrentPort),
 		"gluetun_url":       s.GluetunURL,
 	}
+	if s.UploadLimitMbps > 0 {
+		f["upload_limit"] = formatNum(s.UploadLimitMbps)
+	}
 	if s.Readahead > 0 {
 		f["readahead_mode"], f["readahead"] = "fixed", settings.FormatSize(s.Readahead)
 	}
@@ -199,6 +203,13 @@ func parseSettings(f url.Values, cur settings.Settings) (settings.Settings, map[
 	dur("upstream_timeout", "Upstream timeout", &s.UpstreamTimeout)
 	s.PassthroughHTTP = f.Get("passthrough_http") != ""
 	s.Upload = f.Get("upload") != ""
+	if v := val("upload_limit"); v == "" {
+		s.UploadLimitMbps = 0
+	} else if n, err := strconv.ParseFloat(v, 64); err != nil || !(n >= 0) {
+		errs["upload_limit"] = "Mbps, or empty for unlimited."
+	} else {
+		s.UploadLimitMbps = n
+	}
 	if v, err := strconv.ParseFloat(val("seed_ratio"), 64); err != nil || math.IsNaN(v) {
 		errs["seed_ratio"] = "A number like 1.5 (0 = off)."
 	} else {
@@ -229,7 +240,7 @@ func (w *Web) saveSettings(rw http.ResponseWriter, r *http.Request) {
 	r.ParseForm()
 	form := formValues(r.PostForm, "base_url", "log_level", "history_retention", "cache_size", "idle_timeout",
 		"readahead_mode", "readahead", "metadata_timeout", "upstream_timeout", "passthrough_http", "upload",
-		"seed_ratio", "seed_time", "torrent_port", "gluetun_url")
+		"upload_limit", "seed_ratio", "seed_time", "torrent_port", "gluetun_url")
 	if r.PostFormValue("action") == "test-gluetun" {
 		key := r.PostFormValue("gluetun_key")
 		if key == "" && r.PostFormValue("gluetun_key_clear") == "" {

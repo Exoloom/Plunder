@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
+	"golang.org/x/time/rate"
 )
 
 func TestEvictReason(t *testing.T) {
@@ -240,6 +242,7 @@ func newOfflineEngine(t *testing.T) (*Engine, *countingStorage) {
 	cfg.DefaultStorage = st
 	cfg.NoDefaultPortForwarding = true
 	cfg.Slogger = discardLogger()
+	cfg.UploadRateLimiter = rate.NewLimiter(unlimitedUpload, 0)
 	offline(cfg)
 
 	cl, err := torrent.NewClient(cfg)
@@ -258,6 +261,7 @@ func newOfflineEngine(t *testing.T) (*Engine, *countingStorage) {
 		cl:         cl,
 		storage:    st,
 		completion: completion,
+		upload:     cfg.UploadRateLimiter,
 		entries:    map[*torrent.Torrent]*entry{},
 		byHash:     map[metainfo.Hash]*entry{},
 		byCanon:    map[metainfo.Hash]*entry{},
@@ -698,6 +702,21 @@ func TestEngineClearCacheAndEvict(t *testing.T) {
 	}
 	if e.Evict(streaming.HexString()) || e.Evict("not-a-hash") {
 		t.Fatal("Evict of an unknown torrent should report false")
+	}
+}
+
+func TestEngineSetPolicyAppliesUploadLimit(t *testing.T) {
+	e, _ := openEngine(t, restartOptions(t.TempDir(), new(atomic.Int64)))
+	if l := e.upload; l.Limit() != unlimitedUpload || l.Burst() < 16<<10 {
+		t.Errorf("by default: limit %v, burst %d; want unlimited with room for a chunk", l.Limit(), l.Burst())
+	}
+	e.SetPolicy(Policy{UploadLimit: 1e6})
+	if got := e.upload.Limit(); got != 1e6 {
+		t.Errorf("limit = %v, want 1e6", got)
+	}
+	e.SetPolicy(Policy{})
+	if got := e.upload.Limit(); got != unlimitedUpload {
+		t.Errorf("limit = %v after turning it off", got)
 	}
 }
 

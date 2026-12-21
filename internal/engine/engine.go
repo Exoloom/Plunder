@@ -96,6 +96,20 @@ type Policy struct {
 	// Seeding after the last stream closes; see evictReason.
 	SeedRatio float64
 	SeedTime  time.Duration
+	// Bytes per second uploaded to peers, across all torrents; 0 is unlimited.
+	UploadLimit float64
+}
+
+// Stands in for "unlimited". With an infinite limit the library accepts requests for chunks of any
+// size, and one larger than the limiter's burst makes it panic if a real limit is set before the
+// chunk is sent.
+const unlimitedUpload rate.Limit = 1 << 40
+
+func (p Policy) uploadLimit() rate.Limit {
+	if p.UploadLimit <= 0 {
+		return unlimitedUpload
+	}
+	return min(rate.Limit(p.UploadLimit), unlimitedUpload)
 }
 
 type Engine struct {
@@ -106,6 +120,7 @@ type Engine struct {
 	storage storage.ClientImplCloser
 	// Which pieces the storage holds complete.
 	completion *completion
+	upload     *rate.Limiter
 
 	mu     sync.Mutex
 	policy Policy
@@ -206,6 +221,7 @@ func New(opts Options) (*Engine, error) {
 	cfg.ListenPort = opts.ListenPort
 	cfg.NoUpload = !opts.Upload
 	cfg.Seed = opts.Upload
+	cfg.UploadRateLimiter = rate.NewLimiter(opts.Policy.uploadLimit(), 0) // the library sets the burst
 	// UPnP/NAT-PMP is pointless behind a VPN or Docker NAT; gluetun handles forwarding instead.
 	cfg.NoDefaultPortForwarding = true
 	cfg.DialRateLimiter = rate.NewLimiter(dialsPerSecond, dialsPerSecond)
@@ -234,6 +250,7 @@ func New(opts Options) (*Engine, error) {
 		cl:         cl,
 		storage:    st,
 		completion: completion,
+		upload:     cfg.UploadRateLimiter,
 		entries:    map[*torrent.Torrent]*entry{},
 		byHash:     map[metainfo.Hash]*entry{},
 		byCanon:    map[metainfo.Hash]*entry{},
@@ -789,10 +806,11 @@ func (e *Engine) evictLocked(en *entry, reason string) {
 	e.log.Info("torrent evicted", "infohash", logHash.HexString(), "reason", reason)
 }
 
-// SetPolicy replaces the cache and seeding policy; the next sweep applies it.
+// SetPolicy replaces the policy. The upload limit applies right away, the rest from the next sweep.
 func (e *Engine) SetPolicy(p Policy) {
 	e.mu.Lock()
 	e.policy = p
+	e.upload.SetLimit(p.uploadLimit())
 	e.mu.Unlock()
 }
 

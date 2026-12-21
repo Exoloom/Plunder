@@ -186,7 +186,8 @@ func Exec() error {
 }
 
 func policy(s settings.Settings) engine.Policy {
-	return engine.Policy{CacheSize: s.CacheSize, IdleTimeout: s.IdleTimeout, SeedRatio: s.SeedRatio, SeedTime: s.SeedTime}
+	return engine.Policy{CacheSize: s.CacheSize, IdleTimeout: s.IdleTimeout, SeedRatio: s.SeedRatio, SeedTime: s.SeedTime,
+		UploadLimit: s.UploadLimitMbps * 1e6 / 8}
 }
 
 // Engine phases reported in EngineState.Phase.

@@ -31,6 +31,9 @@ type Settings struct {
 	PassthroughHTTP bool `json:"passthroughHttp"`
 	// Upload to peers while a torrent is active. Needs a restart.
 	Upload bool `json:"upload"`
+	// Most that is uploaded to peers, in Mbps across all torrents; 0 is unlimited. What viewers
+	// stream doesn't count.
+	UploadLimitMbps float64 `json:"uploadLimitMbps"`
 	// After its last stream closes, keep seeding a torrent until it has uploaded SeedRatio times
 	// what it downloaded, or for at most SeedTime. 0 turns the ratio goal off.
 	SeedRatio float64       `json:"seedRatio"`
@@ -91,6 +94,9 @@ func (s Settings) Validate() error {
 	}
 	if s.UpstreamTimeout <= 0 {
 		add("Upstream timeout must be greater than zero")
+	}
+	if !(s.UploadLimitMbps >= 0) || math.IsInf(s.UploadLimitMbps, 0) {
+		add("Upload limit must be a number of at least 0 (0 is unlimited)")
 	}
 	if !(s.SeedRatio >= 0) || math.IsInf(s.SeedRatio, 0) { // the negated form also rejects NaN
 		add("Seed ratio must be a number of at least 0 (0 turns seeding after playback off)")
