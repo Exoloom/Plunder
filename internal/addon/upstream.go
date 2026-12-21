@@ -62,6 +62,8 @@ type upstreamState struct {
 	failures    int64
 	latencySum  time.Duration // over successful requests
 	lastLatency time.Duration
+	slowest     time.Duration      // slowest recent answer; fades with every faster one
+	lookups     map[string]*lookup // running and recent stream requests, by type/id
 }
 
 // streamSupport is what an upstream's manifest says about its `stream` resource.
@@ -269,40 +271,49 @@ type SourcedStream struct {
 
 // Streams asks every allowed upstream (allowed nil: all) that handles (typ, id) for streams, in
 // parallel, and returns them concatenated in upstream order. Upstreams that fail or time out are
-// skipped.
+// skipped, and so is one that hangs while the others have found plenty.
 func (u *Upstreams) Streams(ctx context.Context, typ, id string, allowed func(id int64) bool) []SourcedStream {
 	list, timeout := u.snapshot()
-	list = allowedList(list, allowed)
-	results := make([][]SourcedStream, len(list))
-	var wg sync.WaitGroup
-	for i, up := range list {
-		if !up.handles(typ, id) {
-			continue
+	var lookups []*lookup
+	for _, up := range allowedList(list, allowed) {
+		if up.handles(typ, id) {
+			lookups = append(lookups, u.lookup(ctx, up, typ, id, timeout))
 		}
-		wg.Go(func() {
-			ctx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-			start := time.Now()
-			var resp struct {
-				Streams []map[string]any `json:"streams"`
-			}
-			err := getJSON(ctx, u.http, u.ua, up.streamURL(typ, id), &resp)
-			took := time.Since(start)
-			up.state.record(took, err)
-			if err != nil {
-				u.log.Warn("upstream stream request failed", "upstream", up.host, "type", typ, "id", id, "err", err)
-				return
-			}
-			u.log.Debug("upstream streams", "upstream", up.host, "count", len(resp.Streams), "took", took)
-			out := make([]SourcedStream, len(resp.Streams))
-			for j, s := range resp.Streams {
-				out[j] = SourcedStream{UpstreamID: up.id, Stream: s}
-			}
-			results[i] = out
-		})
 	}
-	wg.Wait()
-	return slices.Concat(results...)
+	await(ctx, lookups)
+	var out []SourcedStream
+	for _, l := range lookups {
+		select {
+		case <-l.done:
+			out = append(out, l.streams...)
+		default:
+			if ctx.Err() == nil {
+				u.log.Info("not waiting for a slow upstream", "upstream", l.up.host, "type", typ, "id", id)
+			}
+		}
+	}
+	return out
+}
+
+// fetchStreams asks one upstream for streams; nil if that fails.
+func (u *Upstreams) fetchStreams(ctx context.Context, up *upstream, typ, id string) []SourcedStream {
+	start := time.Now()
+	var resp struct {
+		Streams []map[string]any `json:"streams"`
+	}
+	err := getJSON(ctx, u.http, u.ua, up.streamURL(typ, id), &resp)
+	took := time.Since(start)
+	up.state.record(took, err)
+	if err != nil {
+		u.log.Warn("upstream stream request failed", "upstream", up.host, "type", typ, "id", id, "err", err)
+		return nil
+	}
+	u.log.Debug("upstream streams", "upstream", up.host, "count", len(resp.Streams), "took", took)
+	out := make([]SourcedStream, len(resp.Streams))
+	for i, s := range resp.Streams {
+		out[i] = SourcedStream{UpstreamID: up.id, Stream: s}
+	}
+	return out
 }
 
 func (st *upstreamState) record(took time.Duration, err error) {
@@ -316,6 +327,7 @@ func (st *upstreamState) record(took time.Duration, err error) {
 		return
 	}
 	st.latencySum += took
+	st.slowest = max(took, st.slowest*9/10)
 	st.lastErr = ""
 }
 
