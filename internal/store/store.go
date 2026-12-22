@@ -44,7 +44,8 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-const schemaVersion = 1
+// migrations bring the database from schema version i to i+1. Released ones must not change.
+var migrations = []string{schemaV1, mergeSplitPlaybacks}
 
 func (s *Store) migrate(ctx context.Context) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
@@ -53,15 +54,17 @@ func (s *Store) migrate(ctx context.Context) error {
 			return err
 		}
 		switch {
-		case v == schemaVersion:
+		case v == len(migrations):
 			return nil
-		case v > schemaVersion:
-			return fmt.Errorf("database schema version %d is newer than this Plunder supports (%d)", v, schemaVersion)
+		case v > len(migrations):
+			return fmt.Errorf("database schema version %d is newer than this Plunder supports (%d)", v, len(migrations))
 		}
-		if _, err := tx.ExecContext(ctx, schemaV1); err != nil {
-			return err
+		for ; v < len(migrations); v++ {
+			if _, err := tx.ExecContext(ctx, migrations[v]); err != nil {
+				return fmt.Errorf("upgrade from schema version %d: %w", v, err)
+			}
 		}
-		_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion))
+		_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", len(migrations)))
 		return err
 	})
 }
@@ -157,6 +160,34 @@ CREATE TABLE metrics (
 	stalls           INTEGER NOT NULL
 );
 CREATE INDEX metrics_at ON metrics (at);
+`
+
+// Playbacks used to be recorded once per session, so a pause split one viewing into several. This
+// joins those the way AddPlayback now does: same user and file, at most 30 minutes apart. The helper
+// table isn't a TEMP one because the container may have nowhere to put temporary files.
+const mergeSplitPlaybacks = `
+CREATE TABLE playback_merge AS
+	WITH gaps AS (
+		SELECT id, user_id, info_hash, file_name, started_at,
+			COALESCE(started_at - MAX(ended_at) OVER (PARTITION BY user_id, info_hash, file_name
+				ORDER BY started_at, id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) > 1800000, 0) AS is_new
+		FROM playbacks
+	), plays AS (
+		SELECT *, SUM(is_new) OVER (PARTITION BY user_id, info_hash, file_name ORDER BY started_at, id) AS play
+		FROM gaps
+	)
+	SELECT id, FIRST_VALUE(id) OVER (PARTITION BY user_id, info_hash, file_name, play ORDER BY started_at, id) AS first_id
+	FROM plays;
+UPDATE playbacks SET ended_at = m.ended_at, bytes_sent = m.bytes_sent, stalls = m.stalls, stalled = m.stalled
+	FROM (
+		SELECT pm.first_id, MAX(p.ended_at) AS ended_at, SUM(p.bytes_sent) AS bytes_sent,
+			SUM(p.stalls) AS stalls, SUM(p.stalled) AS stalled
+		FROM playbacks p JOIN playback_merge pm ON pm.id = p.id
+		GROUP BY pm.first_id HAVING COUNT(*) > 1
+	) m
+	WHERE playbacks.id = m.first_id;
+DELETE FROM playbacks WHERE id IN (SELECT id FROM playback_merge WHERE id <> first_id);
+DROP TABLE playback_merge;
 `
 
 // querier is what *sql.DB and *sql.Tx share, so row helpers work inside and outside transactions.

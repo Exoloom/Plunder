@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -548,7 +550,7 @@ func TestPlaybacksAndBreakdowns(t *testing.T) {
 	add := func(u User, up *int64, name string, minute int, bytes int64, firstByte time.Duration, stalls int) {
 		t.Helper()
 		start := base.Add(time.Duration(minute) * time.Minute)
-		check(t, s.AddPlayback(ctx, Playback{UserID: u.ID, UpstreamID: up, InfoHash: name, TorrentName: name, FileName: name + ".mkv",
+		check(t, s.AddPlayback(ctx, Playback{UserID: u.ID, UpstreamID: up, InfoHash: name, TorrentName: name, FileName: fmt.Sprintf("%s %d.mkv", name, minute),
 			StartedAt: start, EndedAt: start.Add(time.Minute), BytesSent: bytes, FirstByte: firstByte, Stalls: stalls,
 			Stalled: time.Second, ClientIP: "10.0.0.1", UserAgent: "Stremio"}))
 	}
@@ -599,6 +601,69 @@ func TestPlaybacksAndBreakdowns(t *testing.T) {
 	check(t, s.PrunePlaybacks(ctx, base))
 	if n := len(must[[]Playback](t)(s.ListPlaybacks(ctx, PlaybackFilter{}))); n != 5 {
 		t.Errorf("%d playbacks after prune, want 5", n)
+	}
+}
+
+func TestAddPlaybackContinuesTheSameViewing(t *testing.T) {
+	s := open(t)
+	anne := must[User](t)(s.CreateUser(ctx, User{Name: "Anne"}))
+	jack := must[User](t)(s.CreateUser(ctx, User{Name: "Jack"}))
+	base := time.UnixMilli(time.Now().Add(-5 * time.Hour).UnixMilli())
+	at := func(minute int) time.Time { return base.Add(time.Duration(minute) * time.Minute) }
+	add := func(u User, file string, from, to int) {
+		t.Helper()
+		check(t, s.AddPlayback(ctx, Playback{UserID: u.ID, InfoHash: "h", FileName: file, StartedAt: at(from), EndedAt: at(to),
+			BytesSent: 100, FirstByte: time.Duration(from+1) * time.Second, Stalls: 1, Stalled: time.Second}))
+	}
+	add(anne, "e1", 0, 10)
+	add(jack, "e1", 12, 13) // someone else
+	add(anne, "e2", 14, 15) // another file
+	add(anne, "e1", 40, 50) // 30 minutes later: the same viewing
+	add(anne, "e1", 81, 90) // 31 minutes later: a new one
+
+	ps := must[[]Playback](t)(s.ListPlaybacks(ctx, PlaybackFilter{UserID: &anne.ID}))
+	if len(ps) != 3 || ps[0].BytesSent != 100 || ps[1].FileName != "e2" {
+		t.Fatalf("Anne's playbacks = %+v", ps)
+	}
+	if p := ps[2]; !p.StartedAt.Equal(at(0)) || !p.EndedAt.Equal(at(50)) || p.BytesSent != 200 || p.Stalls != 2 ||
+		p.Stalled != 2*time.Second || p.FirstByte != time.Second {
+		t.Errorf("continued playback = %+v", p)
+	}
+	if n := len(must[[]Playback](t)(s.ListPlaybacks(ctx, PlaybackFilter{UserID: &jack.ID}))); n != 1 {
+		t.Errorf("Jack has %d playbacks, want 1", n)
+	}
+}
+
+func TestMigrationMergesSplitPlaybacks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "plunder.db")
+	db := must[*sql.DB](t)(sql.Open("sqlite", path))
+	must[sql.Result](t)(db.ExecContext(ctx, schemaV1+`PRAGMA user_version = 1;
+		INSERT INTO users (id, name, token, notes, limits, created_at) VALUES (1, 'Anne', 'a', '', '{}', 0), (2, 'Jack', 'b', '', '{}', 0);`))
+	add := func(id, user int, file string, from, to int) {
+		t.Helper()
+		must[sql.Result](t)(db.ExecContext(ctx, `INSERT INTO playbacks VALUES (?, ?, NULL, 'h', 't', ?, ?, ?, 100, ?, 1, 10, '', '')`,
+			id, user, file, from*60000, to*60000, id))
+	}
+	add(1, 1, "e1", 0, 60)
+	add(2, 1, "e1", 5, 10) // overlaps the first
+	add(3, 2, "e1", 61, 62)
+	add(4, 1, "e2", 61, 62)
+	add(5, 1, "e1", 90, 95)   // 30 minutes after the first ended
+	add(6, 1, "e1", 126, 130) // 31 minutes later
+	add(7, 1, "e1", 131, 140)
+	check(t, db.Close())
+
+	s := must[*Store](t)(Open(path))
+	defer s.Close()
+	type play struct{ id, from, to, bytes, firstByte, stalls, stalled int64 }
+	var got []play
+	for _, p := range must[[]Playback](t)(s.ListPlaybacks(ctx, PlaybackFilter{})) {
+		got = append(got, play{p.ID, p.StartedAt.UnixMilli() / 60000, p.EndedAt.UnixMilli() / 60000, p.BytesSent,
+			int64(p.FirstByte), int64(p.Stalls), int64(p.Stalled)})
+	}
+	want := []play{{6, 126, 140, 200, 6, 2, 20}, {4, 61, 62, 100, 4, 1, 10}, {3, 61, 62, 100, 3, 1, 10}, {1, 0, 95, 300, 1, 3, 30}}
+	if !slices.Equal(got, want) {
+		t.Errorf("merged playbacks = %+v, want %+v", got, want)
 	}
 }
 

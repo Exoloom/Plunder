@@ -45,7 +45,11 @@ func (s *Store) UsageByUser(ctx context.Context, since time.Time) (map[int64]int
 	return out, rows.Err()
 }
 
-// Playback is one finished playback session: a user watching one file of one torrent.
+// resumeGap is how long a user can be away from a file and still continue the same playback.
+// Players drop the connection while paused or while playing from a full buffer.
+const resumeGap = 30 * time.Minute
+
+// Playback is a user watching one file of one torrent, including pauses up to resumeGap.
 type Playback struct {
 	ID         int64
 	UserID     int64
@@ -70,10 +74,27 @@ type PlaybackFilter struct {
 	Limit, Offset int
 }
 
-// AddPlayback records a finished playback. Playbacks of a user deleted meanwhile are dropped; an
-// upstream deleted meanwhile is recorded as unknown.
+// AddPlayback records a finished playback session. If it continues the user's last playback of the
+// same file, that playback is extended instead, keeping its first-byte time. Playbacks of a user
+// deleted meanwhile are dropped; an upstream deleted meanwhile is recorded as unknown.
 func (s *Store) AddPlayback(ctx context.Context, p Playback) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO playbacks (user_id, upstream_id, info_hash, torrent_name, file_name,
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		err := affected(tx.ExecContext(ctx, `UPDATE playbacks SET started_at = MIN(started_at, ?1), ended_at = MAX(ended_at, ?2),
+				bytes_sent = bytes_sent + ?3, stalls = stalls + ?4, stalled = stalled + ?5
+			WHERE id = (SELECT id FROM playbacks
+				WHERE user_id = ?6 AND info_hash = ?7 AND file_name = ?8 AND ended_at >= ?1 - ?9 AND started_at <= ?2 + ?9
+				ORDER BY started_at DESC, id DESC LIMIT 1)`,
+			ms(p.StartedAt), ms(p.EndedAt), p.BytesSent, p.Stalls, int64(p.Stalled),
+			p.UserID, p.InfoHash, p.FileName, resumeGap.Milliseconds()))
+		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		return insertPlayback(ctx, tx, p)
+	})
+}
+
+func insertPlayback(ctx context.Context, q querier, p Playback) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO playbacks (user_id, upstream_id, info_hash, torrent_name, file_name,
 			started_at, ended_at, bytes_sent, first_byte, stalls, stalled, client_ip, user_agent)
 		SELECT id, (SELECT id FROM upstreams WHERE id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM users WHERE id = ?`,
 		p.UpstreamID, p.InfoHash, p.TorrentName, p.FileName, ms(p.StartedAt), ms(p.EndedAt), p.BytesSent,
